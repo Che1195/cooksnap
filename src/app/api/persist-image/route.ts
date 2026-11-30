@@ -18,9 +18,9 @@ import { getConvexToken } from "@/lib/convex/server";
 import {
   SSRFError,
   PayloadTooLargeError,
-  safeFetch,
   readBytesWithLimit,
 } from "@/lib/safe-fetch";
+import { pinnedRecipeFetch } from "@/lib/recipe-capture-fetch";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // matches the scrape route's cap
 const FETCH_TIMEOUT_MS = 15_000;
@@ -106,10 +106,10 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const response = await safeFetch(
+      const response = await pinnedRecipeFetch(
         parsedUrl,
         AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        "image/*"
+        { accept: "image/*" }
       );
 
       if (!response.ok) {

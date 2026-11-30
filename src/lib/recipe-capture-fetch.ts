@@ -21,7 +21,7 @@ function publicAddress(address: string) {
 export async function pinnedRecipeFetch(
   initial: URL,
   signal: AbortSignal,
-  options: { redirect?: "follow" | "manual" } = {},
+  options: { redirect?: "follow" | "manual"; accept?: string } = {},
 ): Promise<Response> {
   let url = initial;
   for (let hop = 0; hop <= 5; hop++) {
@@ -66,7 +66,7 @@ export async function pinnedRecipeFetch(
             else callback(null, address.address, address.family);
           },
           headers: {
-            Accept: "text/html,application/xhtml+xml",
+            Accept: options.accept ?? "text/html,application/xhtml+xml",
             "User-Agent": "CookSnap/1.0",
             "Accept-Encoding": "identity",
           },
