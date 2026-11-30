@@ -41,7 +41,11 @@ export async function pinnedRecipeFetch(
       signal.addEventListener("abort", aborted, { once: true });
       dns
         .lookup(hostname, { all: true })
-        .then(resolve, reject)
+        .then(resolve, (error: unknown) => {
+          if (signal.aborted) reject(signal.reason);
+          else if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) reject(error);
+          else reject(new SSRFError("Could not resolve hostname."));
+        })
         .finally(() => signal.removeEventListener("abort", aborted));
     });
     const records = Array.isArray(addresses) ? addresses : [addresses];
@@ -108,7 +112,11 @@ export async function pinnedRecipeFetch(
     )
       return response;
     await response.body?.cancel();
-    url = new URL(response.headers.get("location")!, url);
+    try {
+      url = new URL(response.headers.get("location")!, url);
+    } catch {
+      throw new SSRFError("Redirect contained an invalid URL.");
+    }
   }
   throw new SSRFError("Too many redirects.");
 }
