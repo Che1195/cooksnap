@@ -5,9 +5,8 @@ import { useMutation, useQuery } from "convex/react";
 import type { OptimisticUpdate } from "convex/browser";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
-import { buildGeneratedItems } from "@/lib/shopping-merge";
 import { useConvexReady } from "./use-ready";
-import type { MealPlan, Recipe, ShoppingItem } from "@/types";
+import type { ShoppingItem } from "@/types";
 
 export function useShoppingList(): ShoppingItem[] | undefined {
   const ready = useConvexReady();
@@ -38,7 +37,7 @@ export function useShoppingActions() {
   const clearChecked = useMutation(api.shoppingItems.clearChecked);
   const clear = useMutation(api.shoppingItems.clear);
   const addBack = useMutation(api.shoppingItems.addBack);
-  const restore = useMutation(api.shoppingItems.restore);
+  const generate = useMutation(api.shoppingItems.generate);
 
   return useMemo(
     () => ({
@@ -61,6 +60,7 @@ export function useShoppingActions() {
       restoreShoppingItems: async (items: ShoppingItem[]): Promise<void> => {
         await addBack({
           items: items.map((i) => ({
+            planned: i.planned,
             text: i.text,
             checked: i.checked,
             recipeId: i.recipeId as Id<"recipes"> | undefined,
@@ -74,26 +74,8 @@ export function useShoppingActions() {
       ): Promise<void> => {
         await addIngredients({ ingredients, recipeId: recipeId as Id<"recipes"> });
       },
-      /**
-       * REPLACES the whole shopping list with the week's aggregated ingredients.
-       * Anything the user added or ticked off is discarded — callers should
-       * confirm first. A week with no planned meals is a no-op rather than a
-       * wipe, so "generate" on an empty week cannot destroy a hand-built list.
-       */
-      generateShoppingList: async (
-        weekDates: string[],
-        plan: MealPlan,
-        recipes: Recipe[],
-      ): Promise<void> => {
-        const items = buildGeneratedItems(weekDates, plan, recipes).map((item) => ({
-          text: item.text,
-          checked: false,
-          recipeId: item.recipeId as Id<"recipes"> | undefined,
-        }));
-        if (items.length === 0) return;
-        await restore({ items });
-      },
+      generateShoppingList: (dates: string[]) => generate({ dates }),
     }),
-    [add, addIngredients, toggle, uncheckAll, clearChecked, clear, addBack, restore],
+    [add, addIngredients, toggle, uncheckAll, clearChecked, clear, addBack, generate],
   );
 }

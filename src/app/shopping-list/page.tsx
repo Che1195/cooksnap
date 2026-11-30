@@ -12,8 +12,6 @@ import { OfflineBanner } from "@/components/offline-banner";
 import { useShoppingActions, useShoppingList } from "@/lib/convex/use-shopping";
 import { useGroceryActions, useGroceryList } from "@/lib/convex/use-grocery";
 import { useOfflineSnapshot } from "@/lib/convex/use-offline-snapshot";
-import { useMealPlan } from "@/lib/convex/use-meal-plan";
-import { useRecipes } from "@/lib/convex/use-recipes";
 import { getWeekDates, getTodayISO, cn } from "@/lib/utils";
 import { DAY_LABELS } from "@/lib/constants";
 import { toast } from "sonner";
@@ -23,13 +21,11 @@ import {
   INGREDIENT_CATEGORIES,
   type IngredientCategory,
 } from "@/lib/ingredient-categorizer";
-import type { MealPlan, Recipe, ShoppingItem, GroceryItem } from "@/types";
+import type { ShoppingItem, GroceryItem } from "@/types";
 
 /** Stable references so the memos below do not rerun on every render. */
 const EMPTY_SHOPPING: ShoppingItem[] = [];
 const EMPTY_GROCERY: GroceryItem[] = [];
-const EMPTY_PLAN: MealPlan = {};
-const EMPTY_RECIPES: Recipe[] = [];
 
 /**
  * Await a mutation, reporting a rejection as a toast. Resolves to whether it
@@ -88,21 +84,11 @@ export default function ShoppingListPage() {
     restoreGroceryItems,
   } = useGroceryActions();
 
-  // "Generate from this week" needs the plan and the recipes it references.
   // Computed per render (cheap) — a [] memo would go stale past midnight.
   const thisWeek = getWeekDates(0);
-  const livePlan = useMealPlan(thisWeek[0], thisWeek[6]);
-  const liveRecipes = useRecipes();
-  const mealPlan = livePlan ?? EMPTY_PLAN;
-  const recipes = liveRecipes ?? EMPTY_RECIPES;
 
   // Offline with no snapshot yet: render the empty lists rather than spinning
   const isLoading = !offline && (shoppingData === undefined || groceryData === undefined);
-
-  // Generating REPLACES the list and has no undo, so it stays disabled until
-  // the plan and the recipes it references have both arrived — otherwise a tap
-  // in the pending window wipes the list and puts nothing back.
-  const canGenerate = !readOnly && livePlan !== undefined && liveRecipes !== undefined;
 
   // Shopping list derived state
   const checkedCount = useMemo(
@@ -279,10 +265,10 @@ export default function ShoppingListPage() {
             <Button
               variant="outline"
               className="w-full"
-              disabled={!canGenerate}
+              disabled={readOnly}
               onClick={() =>
                 void surface(
-                  generateShoppingList(thisWeek, mealPlan, recipes),
+                  generateShoppingList(thisWeek),
                   "Failed to generate the shopping list",
                 )
               }
@@ -305,9 +291,9 @@ export default function ShoppingListPage() {
                       "flex-1 min-w-0 text-xs px-1 py-2",
                       date === todayISO && "font-bold"
                     )}
-                    disabled={!canGenerate}
+                    disabled={readOnly}
                     onClick={() => {
-                      void generateShoppingList([date], mealPlan, recipes).then(
+                      void generateShoppingList([date]).then(
                         () => toast.success(`Generated list for ${DAY_LABELS[i]}`),
                         () => toast.error("Failed to generate the shopping list"),
                       );

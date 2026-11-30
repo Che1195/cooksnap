@@ -1,7 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
 import { ALICE, BOB, makeTest } from "./test.setup";
-import { buildGeneratedItems } from "../src/lib/shopping-merge";
 import type { Id } from "./_generated/dataModel";
 import { recipeFingerprint, type RecipeInterpretation } from "../src/lib/recipe-interpretation";
 
@@ -186,9 +185,7 @@ describe("recipe deletion derived data", () => {
       await alice.mutation(api.checkedIngredients.toggle, { recipeId, index: 0 });
     }
     await bob.mutation(api.shoppingItems.addIngredients, { recipeId: bobId, ingredients: ["1 cup rice"] });
-    const plan = await alice.query(api.mealPlans.forRange, { startDate: "2026-09-14", endDate: "2026-09-14" });
-    const generated = buildGeneratedItems(["2026-09-14"], plan, await alice.query(api.recipes.list, {}));
-    await alice.mutation(api.shoppingItems.restore, { items: generated.map((item) => ({ ...item, checked: false, recipeId: item.recipeId as Id<"recipes"> })) });
+    await alice.mutation(api.shoppingItems.generate, { dates: ["2026-09-14"] });
     await alice.mutation(api.shoppingItems.add, { text: "1 cup rice" });
     const days = { "0": { breakfast: [], lunch: [], dinner: [
       { recipeId: id, isLeftover: false, position: 0 },

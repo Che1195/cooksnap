@@ -51,7 +51,7 @@ describe("buildGeneratedItems", () => {
       fullRecipe("r2", ["2 cups rice"]),
     ]);
 
-    expect(items).toEqual([
+    expect(items.map(({ text, recipeId }) => ({ text, recipeId }))).toEqual([
       { text: "1 cup rice", recipeId: "r1" },
       { text: "2 cups rice", recipeId: "r2" },
     ]);
@@ -215,11 +215,14 @@ it.each([
 );
 
 
-it("aggregates repeated planned cooking sessions within the same recipe", () => {
+it("identifies repeated planned cooking sessions independently", () => {
   const day = { ...emptyDay, dinner: [{ recipeId: "r1", isLeftover: false, position: 0 }] };
   expect(buildGeneratedItems(["2026-09-14", "2026-09-15"], {
     "2026-09-14": day, "2026-09-15": day,
-  }, [fullRecipe("r1", ["1 cup rice"])] )).toEqual([{ text: "2 cups rice", recipeId: "r1" }]);
+  }, [fullRecipe("r1", ["1 cup rice"])] )).toEqual([
+    { text: "1 cup rice", recipeId: "r1", serving: "2026-09-14/dinner/0" },
+    { text: "1 cup rice", recipeId: "r1", serving: "2026-09-15/dinner/0" },
+  ]);
 });
 
 it("merges recipe ingredients only into unchecked rows from the same recipe", () => {

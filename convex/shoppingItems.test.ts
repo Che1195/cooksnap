@@ -46,3 +46,74 @@ describe("shopping recipe provenance", () => {
     expect((await alice.query(api.shoppingItems.list, {})).map((item) => item.text)).toEqual(["Keep me"]);
   });
 });
+
+it("refreshes only selected dates across overlapping generations and preserves checked servings", async () => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  await alice.mutation(api.users.ensure, {});
+  const rice = await alice.mutation(api.recipes.create, recipe);
+  const milk = await alice.mutation(api.shoppingItems.add, { text: "milk" });
+  await alice.mutation(api.shoppingItems.toggle, { id: milk });
+  await alice.mutation(api.shoppingItems.addMany, { items: [{ text: "old list entry", recipeId: rice }] });
+  const tuesday = "2026-12-01";
+  const wednesday = "2026-12-02";
+  for (const date of [tuesday, wednesday]) {
+    await alice.mutation(api.mealPlans.assign, { date, mealType: "dinner", recipeId: rice, isLeftover: false });
+  }
+  const generate = (dates: string[]) => alice.mutation(api.shoppingItems.generate, { dates });
+  const list = () => alice.query(api.shoppingItems.list, {});
+  await Promise.all([generate([tuesday]), generate([tuesday, wednesday])]);
+  const combined = (await list()).filter((r) => r.planned);
+  expect(combined.map((r) => r.text)).toEqual(["2 cups rice"]);
+  await generate([tuesday]);
+  expect((await list()).filter((r) => r.planned)).toEqual(combined);
+
+  const [item] = await t.run((ctx) => ctx.db.query("shoppingItems").filter((q) => q.eq(q.field("text"), "2 cups rice")).collect());
+  await alice.mutation(api.shoppingItems.toggle, { id: item._id });
+  await alice.mutation(api.mealPlans.assign, { date: tuesday, mealType: "lunch", recipeId: rice, isLeftover: false });
+  await generate([tuesday]);
+  expect((await list()).map((r) => [r.text, r.checked])).toEqual([
+    ["milk", true], ["old list entry", false], ["2 cups rice", true], ["1 cup rice", false],
+  ]);
+  await alice.mutation(api.mealPlans.clearDates, { dates: [tuesday] });
+  await generate([tuesday]);
+  const remaining = (await list()).filter((r) => r.planned);
+  expect(remaining).toEqual([expect.objectContaining({ id: item._id, checked: true, text: "1 cup rice" })]);
+  await alice.mutation(api.shoppingItems.clearChecked, {});
+  const snapshot = { recipeId: rice, text: remaining[0].text, checked: true, planned: remaining[0].planned };
+  await alice.mutation(api.shoppingItems.addBack, { items: [snapshot] });
+  await generate([wednesday]);
+  await alice.mutation(api.shoppingItems.addBack, { items: [snapshot] });
+  expect((await list()).filter((r) => r.planned)).toEqual([expect.objectContaining({ checked: true, text: "1 cup rice" })]);
+});
+
+it("refreshes a replaced meal without mixing package lines, direct additions, or another user's list", async () => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  const bob = t.withIdentity(BOB);
+  await alice.mutation(api.users.ensure, {});
+  await bob.mutation(api.users.ensure, {});
+  const date = "2026-12-01";
+  const packed = "1 (14 oz) can tomatoes";
+  const sauce = await alice.mutation(api.recipes.create, { ...recipe, ingredients: [packed, packed] });
+  const rice = await alice.mutation(api.recipes.create, recipe);
+  const dinner = { date, mealType: "dinner" as const, isLeftover: false };
+  const list = () => alice.query(api.shoppingItems.list, {});
+  const generate = () => alice.mutation(api.shoppingItems.generate, { dates: [date] });
+  await alice.mutation(api.mealPlans.assign, { ...dinner, recipeId: sauce });
+  await bob.mutation(api.shoppingItems.add, { text: "keep mine" });
+  await generate();
+  const twoCans = await list();
+  expect(twoCans.map((r) => r.text)).toEqual([packed, packed]);
+  await generate();
+  expect(await list()).toEqual(twoCans);
+  await alice.mutation(api.shoppingItems.addIngredients, { recipeId: sauce, ingredients: [packed] });
+  await alice.mutation(api.mealPlans.remove, { date, mealType: "dinner", recipeId: sauce });
+  await alice.mutation(api.mealPlans.assign, { ...dinner, recipeId: rice });
+  await generate();
+  expect((await list()).map((r) => [r.text, Boolean(r.planned)])).toEqual([[packed, false], ["1 cup rice", true]]);
+  expect((await bob.query(api.shoppingItems.list, {})).map((r) => r.text)).toEqual(["keep mine"]);
+  const before = await list();
+  await alice.mutation(api.shoppingItems.restore, { items: [{ text: "1 cup rice", checked: false, recipeId: rice }] });
+  expect(await list()).toEqual(before);
+});

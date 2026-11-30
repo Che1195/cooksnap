@@ -63,11 +63,17 @@ export interface MealPlan {
   [isoDate: string]: MealPlanDay;
 }
 
+export interface PlannedIngredient {
+  ingredient: string;
+  servings: string[];
+}
+
 export interface ShoppingItem {
   id: string;
   text: string;
   checked: boolean;
   recipeId?: string;
+  planned?: PlannedIngredient;
 }
 
 export interface GroceryItem {

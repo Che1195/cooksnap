@@ -3,6 +3,7 @@ import { v } from "convex/values";
 import { interpretationValidator } from "./lib/interpretation";
 
 export const difficulty = v.union(v.literal("Easy"), v.literal("Medium"), v.literal("Hard"));
+export const plannedIngredient = v.object({ ingredient: v.string(), servings: v.array(v.string()) });
 export const mealType = v.union(
   v.literal("breakfast"),
   v.literal("lunch"),
@@ -106,6 +107,7 @@ export default defineSchema({
   }).index("by_user", ["userId"]),
 
   shoppingItems: defineTable({
+    planned: v.optional(plannedIngredient),
     userId: v.id("users"),
     text: v.string(),
     checked: v.boolean(),
