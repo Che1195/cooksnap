@@ -173,30 +173,19 @@ export default function ShoppingListPage() {
     }
   };
 
-  /** Clear checked shopping items with undo toast */
-  const handleClearChecked = async () => {
-    const removed = shoppingList.filter((i) => i.checked);
-    if (removed.length === 0) return;
-    if (!(await surface(clearCheckedItems(), "Failed to clear checked items"))) return;
-    toast(`Cleared ${removed.length} item${removed.length !== 1 ? "s" : ""}`, {
-      action: {
-        label: "Undo",
-        onClick: () => void surface(restoreShoppingItems(removed), "Failed to undo"),
-      },
-    });
-  };
-
-  /** Clear entire shopping list with undo toast */
-  const handleClearAll = async () => {
-    const removed = [...shoppingList];
-    if (removed.length === 0) return;
-    if (!(await surface(clearShoppingList(), "Failed to clear the list"))) return;
-    toast(`Cleared all ${removed.length} item${removed.length !== 1 ? "s" : ""}`, {
-      action: {
-        label: "Undo",
-        onClick: () => void surface(restoreShoppingItems(removed), "Failed to undo"),
-      },
-    });
+  const handleClearShopping = async (checkedOnly: boolean) => {
+    try {
+      const removed = await (checkedOnly ? clearCheckedItems() : clearShoppingList());
+      if (removed.length === 0) return;
+      toast(`Cleared ${checkedOnly ? "" : "all "}${removed.length} item${removed.length !== 1 ? "s" : ""}`, {
+        action: {
+          label: "Undo",
+          onClick: () => void surface(restoreShoppingItems(removed), "Failed to undo"),
+        },
+      });
+    } catch {
+      toast.error(checkedOnly ? "Failed to clear checked items" : "Failed to clear the list");
+    }
   };
 
   /** Clear checked grocery items with undo toast */
@@ -407,7 +396,7 @@ export default function ShoppingListPage() {
                     size="sm"
                     className="flex-1 min-w-0 text-xs"
                     disabled={readOnly}
-                    onClick={() => void handleClearChecked()}
+                    onClick={() => void handleClearShopping(true)}
                   >
                     <Trash2 className="mr-1 h-3.5 w-3.5 shrink-0" />
                     Clear ({checkedCount})
@@ -418,7 +407,7 @@ export default function ShoppingListPage() {
                   size="sm"
                   className={checkedCount > 0 ? "flex-1 min-w-0 text-xs" : "w-full text-xs"}
                   disabled={readOnly}
-                  onClick={() => void handleClearAll()}
+                  onClick={() => void handleClearShopping(false)}
                 >
                   <Trash2 className="mr-1 h-3.5 w-3.5 shrink-0" />
                   Clear all

@@ -79,11 +79,10 @@ it("refreshes only selected dates across overlapping generations and preserves c
   await generate([tuesday]);
   const remaining = (await list()).filter((r) => r.planned);
   expect(remaining).toEqual([expect.objectContaining({ id: item._id, checked: true, text: "1 cup rice" })]);
-  await alice.mutation(api.shoppingItems.clearChecked, {});
-  const snapshot = { recipeId: rice, text: remaining[0].text, checked: true, planned: remaining[0].planned };
-  await alice.mutation(api.shoppingItems.addBack, { items: [snapshot] });
+  const saved = await alice.mutation(api.shoppingItems.clearChecked, {});
   await generate([wednesday]);
-  await alice.mutation(api.shoppingItems.addBack, { items: [snapshot] });
+  await alice.mutation(api.shoppingItems.addBack, { items: saved });
+  await alice.mutation(api.shoppingItems.addBack, { items: saved });
   expect((await list()).filter((r) => r.planned)).toEqual([expect.objectContaining({ checked: true, text: "1 cup rice" })]);
 });
 
@@ -116,4 +115,52 @@ it("refreshes a replaced meal without mixing package lines, direct additions, or
   const before = await list();
   await alice.mutation(api.shoppingItems.restore, { items: [{ text: "1 cup rice", checked: false, recipeId: rice }] });
   expect(await list()).toEqual(before);
+});
+
+it("undo after regeneration restores only still-planned servings and their purchased quantities", async () => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  await alice.mutation(api.users.ensure, {});
+  const rice = await alice.mutation(api.recipes.create, recipe);
+  const pasta = await alice.mutation(api.recipes.create, { ...recipe, ingredients: ["1 cup pasta"] });
+  const dates = ["2026-12-01", "2026-12-02", "2026-12-03"];
+  const assign = (date: string, recipeId: typeof rice) =>
+    alice.mutation(api.mealPlans.assign, { date, mealType: "dinner", recipeId, isLeftover: false });
+  for (const date of dates) await assign(date, rice);
+  const generate = () => alice.mutation(api.shoppingItems.generate, { dates });
+  await generate();
+  const checkedRow = await t.run((ctx) => ctx.db.query("shoppingItems").unique());
+  await alice.mutation(api.shoppingItems.toggle, { id: checkedRow!._id });
+  const saved = await alice.mutation(api.shoppingItems.clearChecked, {});
+
+  await alice.mutation(api.mealPlans.clearDates, { dates: dates.slice(0, 2) });
+  await assign(dates[0], pasta);
+  await alice.mutation(api.mealPlans.assign, { date: dates[2], mealType: "lunch", recipeId: rice, isLeftover: false });
+  await generate();
+  const undo = () => alice.mutation(api.shoppingItems.addBack, { items: saved });
+  await undo();
+  await undo();
+  const rows = await alice.query(api.shoppingItems.list, {});
+  expect(rows.map(({ text, checked, planned }) => [text, checked, planned?.servings])).toEqual(expect.arrayContaining([
+    ["1 cup pasta", false, [dates[0] + "/dinner/0"]],
+    ["1 cup rice", true, [dates[2] + "/dinner/0"]],
+    ["1 cup rice", false, [dates[2] + "/lunch/0"]],
+  ]));
+  expect(rows).toHaveLength(3);
+});
+
+it.each(["clear", "clearChecked"] as const)("%s returns exactly the rows the server removed", async (action) => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  await alice.mutation(api.users.ensure, {});
+  await alice.mutation(api.shoppingItems.add, { text: "existing" });
+  const staleView = await alice.query(api.shoppingItems.list, {});
+  const late = await alice.mutation(api.shoppingItems.add, { text: "new in another tab" });
+  await alice.mutation(api.shoppingItems.toggle, { id: late });
+  const saved = await alice.mutation(api.shoppingItems[action], {});
+  expect(staleView).toHaveLength(1);
+  expect(saved.map((row) => row.text)).toEqual(action === "clear" ? ["existing", "new in another tab"] : ["new in another tab"]);
+  await alice.mutation(api.shoppingItems.addBack, { items: saved });
+  const rows = await alice.query(api.shoppingItems.list, {});
+  expect(rows.map(({ text, checked }) => [text, checked])).toEqual([["existing", false], ["new in another tab", true]]);
 });

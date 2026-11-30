@@ -5,7 +5,7 @@ import type { Doc, Id } from "../_generated/dataModel";
 type Item = { recipeId: Id<"recipes">; text: string; serving: string };
 type Row = Doc<"shoppingItems">;
 
-export function sourceKey(recipeId: Id<"recipes">, ingredient: string) {
+function sourceKey(recipeId: Id<"recipes">, ingredient: string) {
   return JSON.stringify([recipeId, ingredient]);
 }
 

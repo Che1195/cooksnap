@@ -50,23 +50,9 @@ export function useShoppingActions() {
       uncheckAllShoppingItems: async (): Promise<void> => {
         await uncheckAll({});
       },
-      clearCheckedItems: async (): Promise<void> => {
-        await clearChecked({});
-      },
-      clearShoppingList: async (): Promise<void> => {
-        await clear({});
-      },
-      /** Undo for a clear: appends, so items added since survive. */
-      restoreShoppingItems: async (items: ShoppingItem[]): Promise<void> => {
-        await addBack({
-          items: items.map((i) => ({
-            planned: i.planned,
-            text: i.text,
-            checked: i.checked,
-            recipeId: i.recipeId as Id<"recipes"> | undefined,
-          })),
-        });
-      },
+      clearCheckedItems: () => clearChecked({}),
+      clearShoppingList: () => clear({}),
+      restoreShoppingItems: (items: Parameters<typeof addBack>[0]["items"]) => addBack({ items }),
       /** Merge ingredients only with rows belonging to the same recipe. */
       addIngredientsToShoppingList: async (
         ingredients: string[],
