@@ -121,7 +121,26 @@ describe("recipes", () => {
     await alice.mutation(api.recipes.update, { id, updates: { notes: "yum", rating: 5, servings: null } });
     const r = await alice.query(api.recipes.get, { id });
     expect(r).toMatchObject({ notes: "yum", rating: 5, servings: null });
-    await expect(alice.mutation(api.recipes.update, { id, updates: { rating: 9 } })).rejects.toThrow();
+    for (const rating of [0, -1, 3.5, 9]) {
+      await expect(alice.mutation(api.recipes.update, { id, updates: { rating } })).rejects.toThrow("Rating must be 1–5");
+    }
+    expect(await alice.query(api.recipes.get, { id })).toMatchObject({ rating: 5 });
+  });
+
+  it("setTags replaces and clears tags only on the owner's recipe", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    const bob = t.withIdentity(BOB);
+    await alice.mutation(api.users.ensure, {});
+    await bob.mutation(api.users.ensure, {});
+    const id = await alice.mutation(api.recipes.create, { ...scraped, tags: ["old"] });
+    const tags = ["quick", "weeknight"];
+    await alice.mutation(api.recipes.setTags, { id, tags });
+    expect(await alice.query(api.recipes.get, { id })).toMatchObject({ tags });
+    await expect(bob.mutation(api.recipes.setTags, { id, tags: ["foreign"] })).rejects.toThrow("Recipe not found");
+    expect(await alice.query(api.recipes.get, { id })).toMatchObject({ tags });
+    await alice.mutation(api.recipes.setTags, { id, tags: [] });
+    expect(await alice.query(api.recipes.get, { id })).toMatchObject({ tags: [] });
   });
 
   it.each(["https://x/new.jpg", null])("sets the image to %s and deletes the detached file", async (image) => {

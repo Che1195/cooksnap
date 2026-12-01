@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { useConvex } from "convex/react";
 
@@ -45,17 +45,6 @@ export function useOfflineSnapshot<T>(
   const storageKey = userId ? `${PREFIX}${userId}:${key}` : null;
   const [connected, setConnected] = useState(true);
 
-  // Read during render rather than in an effect: the first paint that could
-  // need the snapshot must already have it, and an effect here would both
-  // render once without it and trip react-hooks/set-state-in-effect. Nothing
-  // renders from it on the first pass (`connected` starts true), so this
-  // cannot diverge from the server render.
-  const [stored, setStored] = useState<{ key: string | null; value: T | undefined }>(() => ({
-    key: storageKey,
-    value: readSnapshot<T>(storageKey),
-  }));
-  if (stored.key !== storageKey) setStored({ key: storageKey, value: readSnapshot<T>(storageKey) });
-
   useEffect(() => {
     if (storageKey === null || live === undefined) return;
     try {
@@ -74,5 +63,7 @@ export function useOfflineSnapshot<T>(
 
   const offline = !connected && live === undefined;
   const disconnected = !connected;
-  return { data: live ?? (offline ? stored.value : undefined), offline, disconnected };
+  // Read the latest saved copy when falling back or switching users.
+  const stored = useMemo(() => offline ? readSnapshot<T>(storageKey) : undefined, [offline, storageKey]);
+  return { data: live ?? stored, offline, disconnected };
 }

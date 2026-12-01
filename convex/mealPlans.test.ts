@@ -5,6 +5,26 @@ import { ALICE, BOB, makeTest } from "./test.setup";
 const scraped = { title: "P", image: null, ingredients: ["a"], instructions: ["b"], sourceUrl: "", tags: [] as string[] };
 
 describe("mealPlans", () => {
+  it("forRange includes both endpoints and excludes adjacent dates", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+    const recipeId = await alice.mutation(api.recipes.create, scraped);
+    const startDate = "2026-09-14";
+    const endDate = "2026-09-20";
+    for (const date of ["2026-09-13", startDate, endDate, "2026-09-21"]) {
+      await alice.mutation(api.mealPlans.assign, { date, mealType: "dinner", recipeId, isLeftover: false });
+    }
+    const day = {
+      breakfast: [], lunch: [], snack: [],
+      dinner: [{ recipeId, isLeftover: false, position: 0 }],
+    };
+    expect(await alice.query(api.mealPlans.forRange, { startDate, endDate })).toEqual({
+      [startDate]: day,
+      [endDate]: day,
+    });
+  });
+
   it("assign is unique per slot+recipe and forRange groups by date", async () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);

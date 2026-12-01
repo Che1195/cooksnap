@@ -74,13 +74,21 @@ describe("shopping and grocery lists", () => {
     const rb = await bob.mutation(api.recipes.create, { title: "P", image: null, ingredients: ["a", "b"], instructions: [], sourceUrl: "", tags: [] });
     await expect(alice.mutation(api.shoppingItems.addMany, { items: [{ text: "x", recipeId: rb }] })).rejects.toThrow();
     expect(await alice.query(api.shoppingItems.list, {})).toEqual([]);
-    await expect(alice.mutation(api.shoppingItems.restore, { items: [{ text: "x", checked: false, recipeId: rb }] })).rejects.toThrow();
-    expect(await alice.query(api.shoppingItems.list, {})).toEqual([]);
+    const existingId = await alice.mutation(api.shoppingItems.add, { text: "x" });
+    await alice.mutation(api.shoppingItems.toggle, { id: existingId });
+    const before = await alice.query(api.shoppingItems.list, {});
+    await expect(alice.mutation(api.shoppingItems.restore, { items: [
+      { text: "new manual item", checked: false },
+      { text: "x", checked: false, recipeId: rb },
+    ] })).rejects.toThrow("Recipe not found");
+    expect(await alice.query(api.shoppingItems.list, {})).toEqual(before);
     const r1 = await alice.mutation(api.recipes.create, { title: "P", image: null, ingredients: ["a", "b"], instructions: [], sourceUrl: "", tags: [] });
     await alice.mutation(api.shoppingItems.addMany, { items: [{ text: "x", recipeId: r1 }] });
     const list = await alice.query(api.shoppingItems.list, {});
-    expect(list).toHaveLength(1);
-    expect(list[0].recipeId).toBe(r1);
+    expect(list).toEqual([
+      ...before,
+      expect.objectContaining({ text: "x", recipeId: r1 }),
+    ]);
   });
 
   it("addBack appends to the shopping list instead of replacing it", async () => {

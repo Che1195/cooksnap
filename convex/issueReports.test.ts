@@ -47,10 +47,14 @@ describe("issueReports", () => {
     await expect(alice.mutation(api.issueReports.create, { ...base, title: "x".repeat(121) })).rejects.toThrow("Title must be 1–120 characters");
     await expect(alice.mutation(api.issueReports.create, { ...base, description: "x".repeat(2001) })).rejects.toThrow("Description must be 1–2000 characters");
     await expect(alice.mutation(api.issueReports.create, { ...base, steps: "x".repeat(2001) })).rejects.toThrow("Steps must be at most 2000 characters");
+    await expect(alice.mutation(api.issueReports.create, { ...base, expected: "x".repeat(1001) })).rejects.toThrow("Expected must be at most 1000 characters");
+    await expect(alice.mutation(api.issueReports.create, { ...base, actual: "x".repeat(1001) })).rejects.toThrow("Actual must be at most 1000 characters");
     await expect(alice.mutation(api.issueReports.create, { ...base, pageUrl: "x".repeat(2001) })).rejects.toThrow("Page URL must be at most 2000 characters");
     const title = "x".repeat(120);
-    const id = await alice.mutation(api.issueReports.create, { ...base, title });
-    expect(await alice.query(api.issueReports.list, {})).toEqual([expect.objectContaining({ id, title })]);
+    const expected = "e".repeat(1000);
+    const actual = "a".repeat(1000);
+    const id = await alice.mutation(api.issueReports.create, { ...base, title, expected, actual });
+    expect(await alice.query(api.issueReports.list, {})).toEqual([expect.objectContaining({ id, title, expected, actual })]);
   });
 
   it("any user can create and list; only members can set status", async () => {
