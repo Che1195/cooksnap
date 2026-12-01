@@ -1,7 +1,7 @@
 "use client";
 
 import { RecipeForm } from "@/components/recipe-form";
-import { useRecipeActions } from "@/lib/convex/use-recipes";
+import { useRecipeActions, type RecipeUpdates } from "@/lib/convex/use-recipes";
 import type { Recipe, ScrapedRecipe } from "@/types";
 
 interface RecipeEditFormProps {
@@ -15,12 +15,11 @@ export function RecipeEditForm({
   onSave,
   onCancel,
 }: RecipeEditFormProps) {
-  const { updateRecipe } = useRecipeActions();
+  const { updateRecipe, setRecipeImage } = useRecipeActions();
   async function save(draft: ScrapedRecipe, notes?: string | null) {
-    const updates: Partial<Omit<Recipe, "id" | "createdAt">> = {};
+    const updates: RecipeUpdates = {};
     for (const key of [
       "title",
-      "image",
       "servings",
       "prepTime",
       "cookTime",
@@ -37,6 +36,7 @@ export function RecipeEditForm({
     }
     if (notes !== (recipe.notes ?? null)) updates.notes = notes;
     if (Object.keys(updates).length) await updateRecipe(recipe.id, updates);
+    if (draft.image !== recipe.image) await setRecipeImage(recipe.id, draft.image);
     onSave();
   }
   return (

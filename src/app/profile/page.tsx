@@ -13,7 +13,7 @@ import { toast } from "sonner";
 import { useMutation } from "convex/react";
 import { api } from "@convex/_generated/api";
 import { useCurrentUser } from "@/lib/convex/use-user";
-import { useRecipeActions, useRecipes } from "@/lib/convex/use-recipes";
+import { useRecipeActions, useRecipes, type RecipeUpdates } from "@/lib/convex/use-recipes";
 import { FeedbackButton } from "@/components/feedback-button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useRecipeStore } from "@/stores/recipe-store";
@@ -176,10 +176,7 @@ export default function ProfilePage() {
           r.sourceUrl,
         );
 
-        // Restore the fields create doesn't cover. `image` is deliberately
-        // absent: addRecipe already carried it, and updateRecipe treats the
-        // key's presence as a change that drops the stored file.
-        const extras: Partial<Omit<Recipe, "id" | "createdAt">> = {};
+        const extras: RecipeUpdates = {};
         if (r.rating != null) extras.rating = r.rating;
         if (r.difficulty != null) extras.difficulty = r.difficulty;
         if (r.isFavorite) extras.isFavorite = true;

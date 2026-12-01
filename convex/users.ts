@@ -5,6 +5,7 @@ import type { MutationCtx } from "./_generated/server";
 import { requireUser } from "./lib/auth";
 import { isoFromCreation } from "./lib/shape";
 import type { Profile } from "../src/types";
+import { deleteUnreferencedRecipeImage } from "./images";
 
 export const ensure = mutation({
   args: {},
@@ -118,8 +119,8 @@ export async function purgeUser(
       .collect()) {
       await ctx.db.delete(c._id);
     }
-    if (recipe.imageStorageId) await ctx.storage.delete(recipe.imageStorageId);
     await ctx.db.delete(recipe._id);
+    await deleteUnreferencedRecipeImage(ctx, recipe.imageStorageId);
   }
   const mealPlans = await ctx.db
     .query("mealPlans")

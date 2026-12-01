@@ -32,8 +32,8 @@ describe("images", () => {
       const replacement = "https://example.com/replacement.jpg";
       const recipeId = await alice.mutation(api.recipes.create, { ...scraped, image: source });
       const delayed = await t.run((ctx) => ctx.storage.store(new Blob(["old"])));
-      await alice.mutation(api.recipes.update, {
-        id: recipeId, updates: { image: change === "remove" ? null : replacement },
+      await alice.mutation(api.images.setRecipeImage, {
+        id: recipeId, image: change === "remove" ? null : replacement,
       });
       const newer = change === "attach newer"
         ? await t.run((ctx) => ctx.storage.store(new Blob(["new"]))) : undefined;
@@ -78,6 +78,26 @@ describe("images", () => {
     expect((await t.run((ctx) => ctx.db.get(bobRecipe)))?.imageStorageId).toBeUndefined();
     // Alice's file survives the rejected attach.
     expect(await t.run((ctx) => ctx.storage.getUrl(storageId))).not.toBeNull();
+  });
+
+  it("refuses a storage id already attached to any of the caller's recipes", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+    const recipeId = await alice.mutation(api.recipes.create, scraped);
+    const otherRecipe = await alice.mutation(api.recipes.create, scraped);
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["shared"])));
+    const image = await alice.mutation(api.images.attach, { recipeId, storageId, expectedImage: null });
+
+    await expect(alice.mutation(api.images.attach, {
+      recipeId: otherRecipe, storageId, expectedImage: null,
+    })).rejects.toThrow("File not found");
+    await expect(alice.mutation(api.images.attach, {
+      recipeId, storageId, expectedImage: image,
+    })).rejects.toThrow("File not found");
+    expect(await t.run((ctx) => ctx.db.get(recipeId))).toMatchObject({ imageStorageId: storageId, image });
+    expect((await t.run((ctx) => ctx.db.get(otherRecipe)))?.imageStorageId).toBeUndefined();
+    expect(await t.run((ctx) => ctx.storage.getUrl(storageId))).toBe(image);
   });
 
   it("rejects attaching to a recipe the caller does not own", async () => {
