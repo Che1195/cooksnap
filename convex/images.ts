@@ -21,10 +21,13 @@ export const generateUploadUrl = mutation({
 });
 
 export const attach = mutation({
-  args: { recipeId: v.id("recipes"), storageId: v.id("_storage") },
-  handler: async (ctx, { recipeId, storageId }): Promise<string> => {
+  args: { recipeId: v.id("recipes"), storageId: v.id("_storage"), expectedImage: v.union(v.string(), v.null()) },
+  handler: async (ctx, { recipeId, storageId, expectedImage }): Promise<string> => {
     const user = await requireUser(ctx);
     const recipe = await requireOwnedRecipe(ctx, user._id, recipeId);
+    // Compare inside the mutation so edits made during download/upload win.
+    // The caller must supply the source it started saving, not a fresh read.
+    if ((recipe.image ?? null) !== expectedImage) throw new ConvexError("Recipe image changed");
     // Upload URLs are unguessable but not owner-bound, so a leaked storage id
     // must not become a second reference from another account's recipe: the
     // first delete would then break the other user's image.

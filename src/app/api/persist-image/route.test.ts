@@ -134,6 +134,24 @@ describe("POST /api/persist-image", () => {
     fetchSpy.mockRestore();
   });
 
+  it("discards a stale upload and reports a successful skip", async () => {
+    vi.mocked(fetchMutation).mockReset()
+      .mockResolvedValueOnce(uploadUrl)
+      .mockRejectedValueOnce(new ConvexError("Recipe image changed"))
+      .mockResolvedValue(null);
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(Response.json({ storageId: "storage-1" }));
+    try {
+      const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ skipped: true });
+      expect(fetchMutation).toHaveBeenNthCalledWith(2, api.images.attach,
+        { recipeId: "recipe-1", storageId: "storage-1", expectedImage: dataUri }, { token: "tok" });
+      expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
   it("discards the upload and returns 502 when attach fails for any other reason", async () => {
     vi.mocked(fetchMutation).mockReset()
       .mockResolvedValueOnce(uploadUrl)
@@ -317,7 +335,7 @@ describe("POST /api/persist-image", () => {
       body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
     });
     expect(fetchMutation).toHaveBeenNthCalledWith(2, api.images.attach,
-      { recipeId: "recipe-1", storageId: "storage-1" }, { token: "tok" });
+      { recipeId: "recipe-1", storageId: "storage-1", expectedImage: "https://example.com/a.jpg" }, { token: "tok" });
 
     fetchSpy.mockRestore();
   });
