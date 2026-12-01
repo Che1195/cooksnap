@@ -110,6 +110,10 @@ export const upsertRecipe = internalMutation({
 
 export const findRecipeByLegacyId = internalQuery({
   args: { legacyId: v.string() },
+  returns: v.union(
+    v.object({ id: v.id("recipes"), imageStorageId: v.optional(v.id("_storage")) }),
+    v.null(),
+  ),
   handler: async (ctx, { legacyId }): Promise<{ id: Id<"recipes">; imageStorageId?: Id<"_storage"> } | null> => {
     const r = await ctx.db.query("recipes").withIndex("by_legacyId", (q) => q.eq("legacyId", legacyId)).unique();
     return r ? { id: r._id, imageStorageId: r.imageStorageId } : null;
@@ -194,8 +198,10 @@ export const upsertTemplate = internalMutation({
   args: { legacyId: v.string(), userLegacyId: v.string(), name: v.string(), days: v.record(v.string(), mealPlanDay) },
   handler: async (ctx, { legacyId, userLegacyId, name, days }) => {
     const userId = await userByLegacy(ctx, userLegacyId);
-    const all = await ctx.db.query("mealTemplates").withIndex("by_user", (q) => q.eq("userId", userId)).collect();
-    const existing = all.find((t) => t.legacyId === legacyId);
+    const existing = await ctx.db
+      .query("mealTemplates")
+      .withIndex("by_legacyId", (q) => q.eq("legacyId", legacyId).eq("userId", userId))
+      .first();
     if (existing) {
       await ctx.db.patch(existing._id, { name, days });
       return existing._id;

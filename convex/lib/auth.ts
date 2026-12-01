@@ -24,3 +24,13 @@ export async function requireOwnedRecipe(
   if (!recipe || recipe.userId !== userId) throw new ConvexError("Recipe not found");
   return recipe;
 }
+
+export async function requireOwnedGroup(
+  ctx: Ctx,
+  userId: Id<"users">,
+  groupId: Id<"recipeGroups">,
+): Promise<Doc<"recipeGroups">> {
+  const group = await ctx.db.get(groupId);
+  if (!group || group.userId !== userId) throw new ConvexError("Group not found");
+  return group;
+}
