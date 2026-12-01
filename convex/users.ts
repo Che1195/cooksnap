@@ -17,18 +17,31 @@ export const ensure = mutation({
       .unique();
     const email = (identity.email ?? "").toLowerCase();
     const avatarUrl = identity.pictureUrl ?? undefined;
-    if (existing) {
-      if (existing.email !== email || existing.avatarUrl !== avatarUrl) {
-        await ctx.db.patch(existing._id, { email, avatarUrl });
-      }
-      return existing._id;
+    if (existing && (existing.email !== email || existing.avatarUrl !== avatarUrl)) {
+      await ctx.db.patch(existing._id, { email, avatarUrl });
     }
-    return ctx.db.insert("users", {
-      clerkId: identity.subject,
-      email,
-      displayName: identity.name ?? undefined,
-      avatarUrl,
-    });
+    const userId = existing?._id ??
+      await ctx.db.insert("users", {
+        clerkId: identity.subject,
+        email,
+        displayName: identity.name ?? undefined,
+        avatarUrl,
+      });
+    const defaultGroup = existing &&
+      await ctx.db
+        .query("recipeGroups")
+        .withIndex("by_user", (q) => q.eq("userId", userId))
+        .filter((q) => q.eq(q.field("isDefault"), true))
+        .first();
+    if (!defaultGroup) {
+      await ctx.db.insert("recipeGroups", {
+        userId,
+        name: "Favorites",
+        sortOrder: 0,
+        isDefault: true,
+      });
+    }
+    return userId;
   },
 });
 

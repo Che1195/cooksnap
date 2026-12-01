@@ -34,16 +34,6 @@ export const members = query({
   },
 });
 
-export const ensureDefaults = mutation({
-  args: {},
-  handler: async (ctx) => {
-    const user = await requireUser(ctx);
-    const groups = await ctx.db.query("recipeGroups").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
-    if (groups.some((g) => g.isDefault)) return;
-    await ctx.db.insert("recipeGroups", { userId: user._id, name: "Favorites", sortOrder: 0, isDefault: true });
-  },
-});
-
 export const create = mutation({
   args: { name: v.string(), icon: v.optional(v.string()) },
   handler: async (ctx, { name, icon }): Promise<Id<"recipeGroups">> => {

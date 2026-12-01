@@ -3,14 +3,62 @@ import { api } from "./_generated/api";
 import { ALICE, BOB, makeTest } from "./test.setup";
 
 describe("users", () => {
-  it("ensure creates once and is idempotent", async () => {
+  it("ensure creates the user and one Favorites group on first sign-in", async () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
     const id1 = await alice.mutation(api.users.ensure, {});
+    const groups = await alice.query(api.recipeGroups.list, {});
+    expect(groups).toEqual([
+      expect.objectContaining({ name: "Favorites", sortOrder: 0, isDefault: true }),
+    ]);
     const id2 = await alice.mutation(api.users.ensure, {});
     expect(id1).toBe(id2);
+    expect(await alice.query(api.recipeGroups.list, {})).toEqual(groups);
     const me = await alice.query(api.users.current, {});
     expect(me?.email).toBe("alice@example.com");
+  });
+
+  it("ensure adds Favorites to an existing user without a default group", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    const userId = await t.run((ctx) =>
+      ctx.db.insert("users", { clerkId: ALICE.subject, email: ALICE.email }),
+    );
+    const customGroupId = await t.run((ctx) =>
+      ctx.db.insert("recipeGroups", {
+        userId,
+        name: "Weeknight",
+        sortOrder: 1,
+        isDefault: false,
+      }),
+    );
+
+    expect(await alice.mutation(api.users.ensure, {})).toBe(userId);
+    const groups = await alice.query(api.recipeGroups.list, {});
+    expect(groups).toEqual([
+      expect.objectContaining({ name: "Favorites", sortOrder: 0, isDefault: true }),
+      expect.objectContaining({ id: customGroupId, name: "Weeknight", isDefault: false }),
+    ]);
+  });
+
+  it("ensure preserves an existing migrated default group", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    const groupId = await t.run(async (ctx) => {
+      const userId = await ctx.db.insert("users", { clerkId: ALICE.subject, email: ALICE.email });
+      return ctx.db.insert("recipeGroups", {
+        userId,
+        legacyId: "legacy-group",
+        name: "My favorites",
+        sortOrder: 2,
+        isDefault: true,
+      });
+    });
+
+    await alice.mutation(api.users.ensure, {});
+    expect(await alice.query(api.recipeGroups.list, {})).toEqual([
+      expect.objectContaining({ id: groupId, name: "My favorites", sortOrder: 2, isDefault: true }),
+    ]);
   });
 
   it("current is null when signed out or not provisioned", async () => {
@@ -78,9 +126,9 @@ describe("users", () => {
       });
       const groupId = await ctx.db.insert("recipeGroups", {
         userId,
-        name: "Favorites",
-        sortOrder: 0,
-        isDefault: true,
+        name: "Weeknight",
+        sortOrder: 1,
+        isDefault: false,
       });
       await ctx.db.insert("recipeGroupMembers", { groupId, recipeId });
     });
@@ -108,12 +156,6 @@ describe("users", () => {
         recipeId,
         isLeftover: false,
         position: 0,
-      });
-      await ctx.db.insert("recipeGroups", {
-        userId: bobId,
-        name: "Bob's favorites",
-        sortOrder: 0,
-        isDefault: true,
       });
     });
     await alice.mutation(api.users.deleteAccount, {});

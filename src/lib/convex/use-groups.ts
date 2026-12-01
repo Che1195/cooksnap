@@ -1,24 +1,15 @@
 "use client";
 
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { useMutation, useQuery } from "convex/react";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { useConvexReady } from "./use-ready";
 import type { RecipeGroup } from "@/types";
 
-/**
- * Recipe groups, seeding the built-in defaults the first time a signed-in user
- * has none. `ensureDefaults` is idempotent on the server.
- */
 export function useGroups(): RecipeGroup[] | undefined {
   const ready = useConvexReady();
-  const ensureDefaults = useMutation(api.recipeGroups.ensureDefaults);
-  const groups = useQuery(api.recipeGroups.list, ready ? {} : "skip");
-  useEffect(() => {
-    if (ready && groups && !groups.some((g) => g.isDefault)) void ensureDefaults({});
-  }, [ready, groups, ensureDefaults]);
-  return groups;
+  return useQuery(api.recipeGroups.list, ready ? {} : "skip");
 }
 
 /** Recipe ids per group id. Groups with no members are omitted. */
