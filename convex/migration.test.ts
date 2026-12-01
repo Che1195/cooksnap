@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
-import { ALICE, makeTest } from "./test.setup";
+import { ALICE, BOB, makeTest } from "./test.setup";
 
 describe("migration upserts", () => {
   it("upsertGroup adopts an existing default group", async () => {
@@ -91,15 +91,24 @@ describe("migration upserts", () => {
     expect(await t.run((ctx) => ctx.db.query("issueReportMembers").collect())).toEqual([expect.objectContaining({ userId })]);
   });
 
-  it("upsertTemplate updates the name for an existing legacyId", async () => {
+  it("upsertTemplate updates the matching user's template for an existing legacyId", async () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
     await alice.mutation(api.users.ensure, {});
+    await t.withIdentity(BOB).mutation(api.users.ensure, {});
     await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: "alice@example.com" });
+    await t.mutation(internal.migration.upsertUser, { legacyId: "sb-2", email: BOB.email });
     const base = { legacyId: "t-1", userLegacyId: "sb-1", name: "Weeknight", days: {} };
+    const bobTemplate = await t.mutation(internal.migration.upsertTemplate, {
+      ...base, userLegacyId: "sb-2", name: "Bob's template",
+    });
     const id = await t.mutation(internal.migration.upsertTemplate, base);
+    expect(id).not.toBe(bobTemplate);
     expect(await t.mutation(internal.migration.upsertTemplate, { ...base, name: "Weekend" })).toBe(id);
-    expect(await t.run((ctx) => ctx.db.query("mealTemplates").collect())).toEqual([expect.objectContaining({ _id: id, legacyId: "t-1", name: "Weekend" })]);
+    expect(await t.run((ctx) => ctx.db.query("mealTemplates").collect())).toEqual([
+      expect.objectContaining({ _id: bobTemplate, legacyId: "t-1", name: "Bob's template" }),
+      expect.objectContaining({ _id: id, legacyId: "t-1", name: "Weekend" }),
+    ]);
   });
 
   it("findRecipeByLegacyId returns the migrated id and image storage id or null", async () => {

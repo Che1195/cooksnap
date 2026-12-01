@@ -18,6 +18,7 @@ export const issueStatus = v.union(
   v.literal("resolved"),
 );
 export const mealSlotEntry = v.object({
+  // Older templates can reference missing or deleted recipes. Applying a template skips those entries.
   recipeId: v.string(),
   isLeftover: v.boolean(),
   position: v.number(),
@@ -104,7 +105,9 @@ export default defineSchema({
     name: v.string(),
     days: v.record(v.string(), mealPlanDay), // key = weekday index "0".."6"
     legacyId: v.optional(v.string()),
-  }).index("by_user", ["userId"]),
+  })
+    .index("by_user", ["userId"])
+    .index("by_legacyId", ["legacyId", "userId"]),
 
   shoppingItems: defineTable({
     planned: v.optional(plannedIngredient),
@@ -163,6 +166,7 @@ export default defineSchema({
     legacyId: v.optional(v.string()),
   })
     .index("by_status", ["status"])
+    .index("by_reporter", ["reporterId"])
     .index("by_legacyId", ["legacyId"]),
 
   issueReportMembers: defineTable({

@@ -152,4 +152,31 @@ describe("users", () => {
     });
     expect(counts.members).toBe(0);
   });
+
+  it("deleteAccount anonymizes only the deleted user's issue reports", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    const bob = t.withIdentity(BOB);
+    await alice.mutation(api.users.ensure, {});
+    const bobId = await bob.mutation(api.users.ensure, {});
+    const report = { title: "Broken", description: "It broke", severity: "high" } as const;
+    const aliceReport = await alice.mutation(api.issueReports.create, report);
+    const bobReport = await bob.mutation(api.issueReports.create, report);
+    const legacyReport = await t.run((ctx) => ctx.db.insert("issueReports", {
+      ...report, status: "open", reporterEmail: ALICE.email,
+    }));
+
+    await alice.mutation(api.users.deleteAccount, {});
+
+    const anonymized = await t.run((ctx) => ctx.db.get(aliceReport));
+    expect(anonymized).toMatchObject(report);
+    expect(anonymized).not.toHaveProperty("reporterId");
+    expect(anonymized).not.toHaveProperty("reporterEmail");
+    expect(await t.run((ctx) => ctx.db.get(bobReport))).toMatchObject({
+      reporterId: bobId, reporterEmail: BOB.email,
+    });
+    expect(await t.run((ctx) => ctx.db.get(legacyReport))).toMatchObject({
+      reporterEmail: ALICE.email,
+    });
+  });
 });

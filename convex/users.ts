@@ -145,13 +145,15 @@ export async function purgeUser(
       .collect();
     for (const row of rows) await ctx.db.delete(row._id);
   }
-  const reports = await ctx.db.query("issueReports").collect();
-  for (const r of reports) {
-    if (r.reporterId === userId)
-      await ctx.db.patch(r._id, {
-        reporterId: undefined,
-        reporterEmail: undefined,
-      });
+  const reports = await ctx.db
+    .query("issueReports")
+    .withIndex("by_reporter", (q) => q.eq("reporterId", userId))
+    .collect();
+  for (const report of reports) {
+    await ctx.db.patch(report._id, {
+      reporterId: undefined,
+      reporterEmail: undefined,
+    });
   }
   await ctx.db.delete(userId);
 }

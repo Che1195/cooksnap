@@ -1,15 +1,9 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
-import type { Doc, Id } from "./_generated/dataModel";
-import { requireOwnedRecipe, requireUser } from "./lib/auth";
+import type { Id } from "./_generated/dataModel";
+import { requireOwnedGroup, requireOwnedRecipe, requireUser } from "./lib/auth";
 import { toGroup } from "./lib/shape";
 import type { RecipeGroup } from "../src/types";
-
-async function requireOwnedGroup(ctx: Parameters<typeof requireUser>[0], userId: Id<"users">, groupId: Id<"recipeGroups">): Promise<Doc<"recipeGroups">> {
-  const group = await ctx.db.get(groupId);
-  if (!group || group.userId !== userId) throw new ConvexError("Group not found");
-  return group;
-}
 
 export const list = query({
   args: {},
