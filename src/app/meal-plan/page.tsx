@@ -391,7 +391,7 @@ function MealPlanContent() {
 
   /** Generate shopping list for current week. */
   const handleGenerateShoppingList = () => {
-    void generateShoppingList(weekDates, mealPlan, recipes).then(
+    void generateShoppingList(weekDates).then(
       () => toast.success("Shopping list generated from this week's meals"),
       () => toast.error("Failed to generate shopping list"),
     );

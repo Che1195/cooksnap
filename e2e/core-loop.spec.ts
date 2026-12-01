@@ -10,12 +10,15 @@
 
 import { test, expect } from "@playwright/test";
 
-const RECIPE_TITLE = `E2E Pasta ${Date.now()}`;
+const token = Date.now();
+const RECIPE_TITLE = `E2E Pasta ${token}`;
+const spaghetti = `e2e-spaghetti-${token}`;
+const sauce = `e2e-tomato sauce-${token}`;
 
 const FIXTURE_RECIPE = {
   title: RECIPE_TITLE,
   image: null,
-  ingredients: ["8 oz e2e-spaghetti", "1 cup e2e-tomato sauce"],
+  ingredients: [`8 oz ${spaghetti}`, `1 cup ${sauce}`],
   instructions: ["Boil the pasta.", "Simmer the sauce.", "Combine and serve."],
   prepTime: null,
   cookTime: null,
@@ -60,7 +63,7 @@ test.describe("core loop", () => {
     await page.getByRole("button", { name: "Snap recipe" }).click();
     await expect(page.getByRole("heading", { name: "Review recipe" })).toBeVisible();
     await expect(page.getByLabel("Title", { exact: true })).toHaveValue(RECIPE_TITLE);
-    await page.getByLabel("Ingredient 2", { exact: true }).fill("2 cups e2e-tomato sauce");
+    await page.getByLabel("Ingredient 2", { exact: true }).fill(`2 cups ${sauce}`);
     await page.getByRole("button", { name: "Save recipe", exact: true }).click();
     await expect(page.getByText(`"${RECIPE_TITLE}" saved!`)).toBeVisible();
 
@@ -89,14 +92,14 @@ test.describe("core loop", () => {
 
     // --- Check an item off ------------------------------------------------
     await page.goto("/shopping-list");
-    const item = page.getByText(/e2e-spaghetti/).first();
-    await expect(item).toBeVisible();
-    await item.click();
-    await expect(page.getByText(/e2e-spaghetti/).first()).toHaveClass(/line-through/);
-
-    // Deleting the source recipe must remove both checked and unchecked groceries.
-    const fixtureItems = page.getByRole("checkbox", { name: /e2e-(spaghetti|tomato sauce)/ });
-    await expect(fixtureItems).toHaveCount(2);
+    const pastaItem = page.getByRole("checkbox", { name: spaghetti });
+    const sauceItem = page.getByRole("checkbox", { name: sauce });
+    await expect(pastaItem).not.toBeChecked();
+    await pastaItem.check();
+    await expect(pastaItem).toBeChecked();
+    await expect(page.getByText(spaghetti)).toHaveClass(/line-through/);
+    await expect(sauceItem).toBeVisible();
+    await expect(sauceItem).not.toBeChecked();
 
     // --- Delete the recipe and verify its derived state disappears --------
     await page.goto("/recipes");
@@ -108,8 +111,11 @@ test.describe("core loop", () => {
     }
     await expect(page).toHaveURL(/\/recipes$/);
     await page.goto("/shopping-list");
-    await expect(fixtureItems).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Generate from this week's meal plan" })).toBeEnabled();
+    await expect(pastaItem).toHaveCount(0);
+    await expect(sauceItem).toHaveCount(0);
     await page.goto("/meal-plan");
+    await expect(page.getByRole("button", { name: "Shopping List", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: `${RECIPE_TITLE} for dinner on Mon` })).toHaveCount(0);
 
     if (!originallyReviewed) {

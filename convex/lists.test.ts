@@ -17,9 +17,9 @@ describe("shopping and grocery lists", () => {
     expect(list.map((i) => i.text)).toEqual(["eggs", "flour"]);
     await alice.mutation(api.shoppingItems.restore, { items: [{ text: "x", checked: true }] });
     list = await alice.query(api.shoppingItems.list, {});
-    expect(list).toHaveLength(1);
+    expect(list.map((row) => row.text)).toEqual(["eggs", "flour", "x"]);
     await alice.mutation(api.shoppingItems.uncheckAll, {});
-    expect((await alice.query(api.shoppingItems.list, {}))[0].checked).toBe(false);
+    expect((await alice.query(api.shoppingItems.list, {})).every((item) => !item.checked)).toBe(true);
     await alice.mutation(api.shoppingItems.clear, {});
     expect(await alice.query(api.shoppingItems.list, {})).toEqual([]);
   });

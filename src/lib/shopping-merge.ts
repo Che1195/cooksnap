@@ -4,7 +4,7 @@
  * behaviour stays testable without a backend.
  *
  * Two operations with deliberately different semantics:
- * - `buildGeneratedItems` builds the *replacement* list for a week's meal plan.
+ * - `buildGeneratedItems` builds dated ingredient contributions for the selected meals.
  * - `planShoppingMerge` folds new ingredients into an *existing* list.
  */
 
@@ -22,40 +22,37 @@ import type { MealPlan, Recipe, ShoppingItem } from "../types";
 /** Ingredient lines starting with this marker are section headers, not groceries. */
 const SECTION_HEADER = "## ";
 
-export interface GeneratedItem {
-  text: string;
-  /** The recipe that contributed this ingredient. */
-  recipeId?: string;
-}
-
-/**
- * Aggregate within each recipe so deleting one recipe cannot remove another's
- * contribution. Leftovers, section headers, and unavailable recipes are skipped.
- */
-export function buildGeneratedItems(
-  weekDates: string[],
+/** Identify a serving by its date, meal slot, and occurrence of the same ingredient line. */
+export function buildGeneratedItems<R extends string>(
+  dates: string[],
   plan: MealPlan,
-  recipes: Recipe[],
-): GeneratedItem[] {
-  const byId = new Map(recipes.map((r) => [r.id, r]));
-  const ingredientsByRecipe = new Map<string, string[]>();
-  for (const date of weekDates) {
+  recipes: Array<Pick<Recipe, "ingredients"> & { id: R }>,
+) {
+  const byId = new Map<string, { id: R; lines: string[] }>(recipes.map((r) => [
+    r.id, { id: r.id, lines: aggregateIngredients(r.ingredients.filter((line) => !line.startsWith(SECTION_HEADER))) },
+  ]));
+  const items: Array<{ serving: string; recipeId: R; text: string }> = [];
+  for (const date of new Set(dates)) {
     const day = plan[date];
     if (!day) continue;
     for (const slot of SLOTS) {
+      const lineCounts = new Map<R, Map<string, number>>();
       for (const entry of day[slot]) {
         if (entry.isLeftover) continue;
         const recipe = byId.get(entry.recipeId);
         if (!recipe) continue;
-        const ingredients = ingredientsByRecipe.get(recipe.id) ?? [];
-        ingredients.push(...recipe.ingredients.filter((line) => !line.startsWith(SECTION_HEADER)));
-        ingredientsByRecipe.set(recipe.id, ingredients);
+        const occurrences = lineCounts.get(recipe.id) ?? new Map<string, number>();
+        lineCounts.set(recipe.id, occurrences);
+        for (const raw of recipe.lines) {
+          const text = raw.trim();
+          const index = occurrences.get(text) ?? 0;
+          occurrences.set(text, index + 1);
+          items.push({ serving: `${date}/${slot}/${index}`, text, recipeId: recipe.id });
+        }
       }
     }
   }
-  return [...ingredientsByRecipe].flatMap(([recipeId, ingredients]) =>
-    aggregateIngredients(ingredients).map((text) => ({ text, recipeId })),
-  );
+  return items;
 }
 
 export interface ShoppingMergePlan {

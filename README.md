@@ -8,7 +8,7 @@ A mobile-first PWA for managing recipes, planning meals, and building shopping l
 - **Import preference** — enable or disable the preview in Profile → Recipe imports; the setting syncs across devices, and incomplete recipes or flagged details still need review
 - **Recipe book** — tags, groups, favorites, ratings, serving scaling, notes
 - **Meal planner** — weekly view, multiple recipes per slot, leftovers tracking, reusable week templates
-- **Shopping list** — generated from the week's plan with quantities summed and units converted; separate free-form grocery list; category grouping
+- **Shopping list** — refresh one day or a week from the meal plan. CookSnap sums compatible quantities and preserves manual items, other dates, and checkmarks for meals still on the plan. Older entries without a recorded date stay on the list. Shopping items are grouped by category, and there is a separate free-form grocery list.
 - **Cooking mode** — step-by-step view with progress that survives page refreshes
 - **Issue inbox** — in-app bug reports shared with household members
 
