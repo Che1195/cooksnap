@@ -238,6 +238,10 @@ describe("recipe duration display and edit/save round trips", () => {
   it.each([
     ["P0DT1H30M", "1h 30m", "1 hr 30 min", "PT1H30M"],
     ["PT1.5H", "1h 30m", "1 hr 30 min", "PT1H30M"],
+    ["PT1.14S", "1.14s", "1.14 sec", "PT1.14S"],
+    ["PT2M1.36S", "2m 1.36s", "2 min 1.36 sec", "PT2M1.36S"],
+    ["PT0.019M", "1.14s", "1.14 sec", "PT1.14S"],
+    ["PT0.0000001S", "0.0000001s", "0.0000001 sec", "PT0.0000001S"],
     ["PT24.1H", "24h 6m", "24 hr 6 min", "PT24H6M"],
     ["P1.1D", "26h 24m", "26 hr 24 min", "PT26H24M"],
     ["PT123.02M", "123m 1.2s", "123 min 1.2 sec", "PT123M1.2S"],
@@ -259,6 +263,11 @@ describe("recipe duration display and edit/save round trips", () => {
     expect(parseDurationToISO(formatDurationForEdit(iso))).toBe(saved);
     expect(formatDuration(saved)).toBe(display);
     expect(formatDurationForEdit(saved)).toBe(edit);
+  });
+
+  it("formats imported ISO durations with surrounding whitespace", () => {
+    expect(formatDuration(" PT20M\n")).toBe("20m");
+    expect(formatDurationForEdit(" PT20M\n")).toBe("20 min");
   });
 
   it.each(["P1Y", "P1M", "PT1H trailing", "prefix PT1H", "PT1.5H30M", "P1DT", "PTbad"]) (

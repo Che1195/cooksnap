@@ -64,43 +64,43 @@ export function getWeekOffsetForDate(date: Date): number {
 }
 
 /** Recipe durations use fixed-length days, hours, minutes and seconds. */
-function parseISODuration(input: string): number[] | null {
+function parseISODuration(input: string): string[] | null {
   const match = input.match(/^P(?:(\d+(?:[.,]\d+)?)D)?(?:T(?:(\d+(?:[.,]\d+)?)H)?(?:(\d+(?:[.,]\d+)?)M)?(?:(\d+(?:[.,]\d+)?)S)?)?$/);
   if (!match || !match.slice(1).some(Boolean)) return null;
   if (input.endsWith("T")) return null;
   const components = match.slice(1);
   // ISO permits a fraction only on the smallest supplied unit.
   if (components.some((part, i) => part && /[.,]/.test(part) && components.slice(i + 1).some(Boolean))) return null;
-  const values = components.map((part) => Number(part?.replace(",", ".") ?? 0));
-  return values.every(Number.isFinite) ? values : null;
+  return components.map((part) => part?.replace(",", ".") ?? "0");
 }
 
-function durationParts(values: number[]): number[] {
-  const [days, hours, minutes, seconds] = values;
-  // Keep existing hour/minute displays (including PT90M), carrying only new units.
-  // Split decimal fractions before scaling. Subtracting the integral part of
-  // 24.1 in binary floating point would turn six minutes into extra seconds.
-  function fraction(value: number): number {
-    if (value < 1) return value;
-    const digits = value.toString().split(".")[1];
-    return digits ? Number(`0.${digits}`) : 0;
-  }
-  const dayHours = Number((fraction(days) * 24).toPrecision(15));
-  const wholeHours = Math.floor(days) * 24 + Math.floor(dayHours) + Math.floor(hours);
-  const extraSeconds = (fraction(dayHours) + fraction(hours)) * 3600 + fraction(minutes) * 60;
-  const totalSeconds = Number((extraSeconds + seconds).toPrecision(15));
+function durationParts(values: string[]): string[] {
+  // Keep the input's decimal precision throughout conversion and edit/save.
+  const parts = values.map((value) => value.split("."));
+  const precision = Math.max(...parts.map(([, fraction = ""]) => fraction.length));
+  const scale = BigInt("1" + "0".repeat(precision));
+  const [days, hours, minutes, seconds] = parts.map(([whole, fraction = ""]) =>
+    BigInt(whole + fraction.padEnd(precision, "0"))
+  );
+  const sixty = BigInt(60);
+  const totalHours = days * BigInt(24) + hours;
+  // Keep PT90M as 90m. Carry fractional hours down and excess seconds up.
+  const totalSeconds = (totalHours % scale) * BigInt(3600) + (minutes % scale) * sixty + seconds;
+  const extraMinutes = totalSeconds / scale / sixty;
+  const wholeSeconds = totalSeconds / scale % sixty;
+  const fraction = (totalSeconds % scale).toString().padStart(precision, "0").replace(/0+$/, "");
   return [
-    wholeHours,
-    Math.floor(minutes) + Math.floor(totalSeconds / 60),
-    Math.floor(totalSeconds) % 60 + fraction(totalSeconds),
+    (totalHours / scale).toString(),
+    (minutes / scale + extraMinutes).toString(),
+    fraction ? `${wholeSeconds}.${fraction}` : wholeSeconds.toString(),
   ];
 }
 
 function formatISODuration(input: string, units: string[]): string | null {
-  const values = parseISODuration(input);
+  const values = parseISODuration(input.trim());
   if (!values) return null;
   return durationParts(values)
-    .map((value, index) => value ? `${value}${units[index]}` : "")
+    .map((value, index) => value !== "0" ? `${value}${units[index]}` : "")
     .filter(Boolean)
     .join(" ");
 }
@@ -142,28 +142,22 @@ export function parseDurationToISO(input: string | null | undefined): string | n
   }
 
   // Extract hours, minutes and seconds from natural language
-  let hours = 0;
-  let minutes = 0;
-  let seconds = 0;
-
-  const hrMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:hrs?|hours?|h)(?=\s|\d|$)/i);
-  if (hrMatch) hours = Number(hrMatch[1]);
-
-  const minMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:mins?|minutes?|m)(?=\s|\d|$)/i);
-  if (minMatch) minutes = Number(minMatch[1]);
-
-  const secMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:secs?|seconds?|s)(?=\s|$)/i);
-  if (secMatch) seconds = Number(secMatch[1]);
-
-  // Plain number — treat as minutes
-  if (!hours && !minutes && !seconds) {
-    const plainNum = trimmed.match(/^(\d+)$/);
-    if (plainNum) minutes = parseInt(plainNum[1]);
+  function decimal(match: RegExpMatchArray | null): string {
+    const [whole, fraction = ""] = (match?.[1] ?? "0").split(".");
+    const digits = whole.replace(/^0+(?=\d)/, "");
+    const remainder = fraction.replace(/0+$/, "");
+    return remainder ? `${digits}.${remainder}` : digits;
   }
+  let hours = decimal(trimmed.match(/(\d+(?:\.\d+)?)\s*(?:hrs?|hours?|h)(?=\s|\d|$)/i));
+  let minutes = decimal(trimmed.match(/(\d+(?:\.\d+)?)\s*(?:mins?|minutes?|m)(?=\s|\d|$)/i));
+  let seconds = decimal(trimmed.match(/(\d+(?:\.\d+)?)\s*(?:secs?|seconds?|s)(?=\s|$)/i));
 
-  if (!hours && !minutes && !seconds) return null;
-  if ((!Number.isInteger(hours) && (minutes || seconds)) || (!Number.isInteger(minutes) && seconds)) {
-    [hours, minutes, seconds] = durationParts([0, hours, minutes, seconds]);
+  if (hours === "0" && minutes === "0" && seconds === "0") {
+    minutes = decimal(trimmed.match(/^(\d+)$/));
+    if (minutes === "0") return null;
   }
-  return `PT${hours ? `${hours}H` : ""}${minutes ? `${minutes}M` : ""}${seconds ? `${seconds}S` : ""}`;
+  if ((hours.includes(".") && (minutes !== "0" || seconds !== "0")) || (minutes.includes(".") && seconds !== "0")) {
+    [hours, minutes, seconds] = durationParts(["0", hours, minutes, seconds]);
+  }
+  return `PT${hours !== "0" ? `${hours}H` : ""}${minutes !== "0" ? `${minutes}M` : ""}${seconds !== "0" ? `${seconds}S` : ""}`;
 }
