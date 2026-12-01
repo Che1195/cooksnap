@@ -154,12 +154,16 @@ export const addBack = mutation({
     const user = await requireUser(ctx);
     const dates = new Set<string>();
     const purchased = new Set<string>();
-    const directRecipes = new Set<Id<"recipes">>();
-    for (const { recipeId, planned, checked } of items) {
-      if (!planned) {
-        if (recipeId) directRecipes.add(recipeId);
-        continue;
-      }
+    const recipeIds = new Set(items.flatMap(({ recipeId }) => recipeId ? [recipeId] : []));
+    const deletedRecipes = new Set<Id<"recipes">>();
+    for (const id of recipeIds) {
+      const recipe = await ctx.db.get(id);
+      if (!recipe) deletedRecipes.add(id);
+      else if (recipe.userId !== user._id) throw new ConvexError("Recipe not found");
+    }
+    const survivors = items.filter(({ recipeId }) => !recipeId || !deletedRecipes.has(recipeId));
+    for (const { recipeId, planned, checked } of survivors) {
+      if (!planned) continue;
       if (!recipeId || !planned.servings.length ||
           (planned.servings.length > 1 && !isSimpleShoppingIngredient(planned.ingredient))) {
         throw new ConvexError("Invalid planned ingredient");
@@ -172,7 +176,6 @@ export const addBack = mutation({
         if (checked) purchased.add(servingKey(recipeId, planned.ingredient, serving));
       }
     }
-    for (const id of directRecipes) await requireOwnedRecipe(ctx, user._id, id);
 
     // Only the user's still-planned servings are eligible for restoration.
     const live = await currentPlanItems(ctx, user._id, dates);
@@ -198,7 +201,7 @@ export const addBack = mutation({
         }
       }
     }
-    for (const item of items) {
+    for (const item of survivors) {
       let planned = item.planned;
       if (planned && item.recipeId) {
         const { ingredient, servings } = planned;

@@ -39,10 +39,12 @@ describe("shopping recipe provenance", () => {
     for (const recipeId of [deleted, foreign]) {
       await expect(alice.mutation(api.shoppingItems.addIngredients, { recipeId, ingredients: ["1 cup rice"] })).rejects.toThrow();
       await expect(alice.mutation(api.shoppingItems.addMany, { items: [{ text: "1 cup rice", recipeId }] })).rejects.toThrow();
-      for (const mutation of [api.shoppingItems.addBack, api.shoppingItems.restore]) {
-        await expect(alice.mutation(mutation, { items: [{ text: "Manual snapshot", checked: false }, { text: "1 cup rice", checked: false, recipeId }] })).rejects.toThrow();
-      }
+      await expect(alice.mutation(api.shoppingItems.restore, { items: [{ text: "Manual snapshot", checked: false }, { text: "1 cup rice", checked: false, recipeId }] })).rejects.toThrow();
     }
+    await expect(alice.mutation(api.shoppingItems.addBack, { items: [
+      { text: "Manual snapshot", checked: false },
+      { text: "1 cup rice", checked: false, recipeId: foreign },
+    ] })).rejects.toThrow("Recipe not found");
     expect((await alice.query(api.shoppingItems.list, {})).map((item) => item.text)).toEqual(["Keep me"]);
   });
 });
@@ -163,4 +165,31 @@ it.each(["clear", "clearChecked"] as const)("%s returns exactly the rows the ser
   await alice.mutation(api.shoppingItems.addBack, { items: saved });
   const rows = await alice.query(api.shoppingItems.list, {});
   expect(rows.map(({ text, checked }) => [text, checked])).toEqual([["existing", false], ["new in another tab", true]]);
+});
+
+it.each(["clear", "clearChecked"] as const)("%s undo skips a deleted recipe and restores surviving groceries", async (action) => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  await alice.mutation(api.users.ensure, {});
+  const deleted = await alice.mutation(api.recipes.create, recipe);
+  const kept = await alice.mutation(api.recipes.create, recipe);
+  const date = "2026-12-01";
+  await alice.mutation(api.shoppingItems.addMany, { items: [{ text: "old item", recipeId: deleted }] });
+  await alice.mutation(api.shoppingItems.add, { text: "milk" });
+  await alice.mutation(api.mealPlans.assign, { date, mealType: "dinner", recipeId: kept, isLeftover: false });
+  await alice.mutation(api.shoppingItems.generate, { dates: [date] });
+  for (const row of await t.run((ctx) => ctx.db.query("shoppingItems").collect())) {
+    await alice.mutation(api.shoppingItems.toggle, { id: row._id });
+  }
+  await alice.mutation(api.shoppingItems.add, { text: "bread" });
+  const snapshot = await alice.mutation(api.shoppingItems[action], {});
+  await alice.mutation(api.recipes.remove, { id: deleted });
+  await alice.mutation(api.shoppingItems.addBack, { items: snapshot });
+  const rows = await alice.query(api.shoppingItems.list, {});
+  expect(rows).toHaveLength(3);
+  expect(rows).toEqual(expect.arrayContaining([
+    expect.objectContaining({ text: "milk", checked: true }),
+    expect.objectContaining({ text: "bread", checked: false }),
+    expect.objectContaining({ recipeId: kept, checked: true, planned: { ingredient: "1 cup rice", servings: [date + "/dinner/0"] } }),
+  ]));
 });
