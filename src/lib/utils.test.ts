@@ -232,3 +232,49 @@ describe("formatDurationForEdit – edge cases", () => {
     expect(formatDurationForEdit("not-a-duration")).toBe("not-a-duration");
   });
 });
+
+
+describe("recipe duration display and edit/save round trips", () => {
+  it.each([
+    ["P0DT1H30M", "1h 30m", "1 hr 30 min", "PT1H30M"],
+    ["PT1.5H", "1h 30m", "1 hr 30 min", "PT1H30M"],
+    ["PT90S", "1m 30s", "1 min 30 sec", "PT1M30S"],
+    ["P1DT2H30M", "26h 30m", "26 hr 30 min", "PT26H30M"],
+    ["P1D", "24h", "24 hr", "PT24H"],
+    ["PT45S", "45s", "45 sec", "PT45S"],
+    ["PT1H2M3S", "1h 2m 3s", "1 hr 2 min 3 sec", "PT1H2M3S"],
+    ["PT0.5S", "0.5s", "0.5 sec", "PT0.5S"],
+    ["PT1.25M", "1m 15s", "1 min 15 sec", "PT1M15S"],
+    ["PT1,5H", "1h 30m", "1 hr 30 min", "PT1H30M"],
+    ["PT90M", "90m", "90 min", "PT90M"],
+    ["PT1H30M", "1h 30m", "1 hr 30 min", "PT1H30M"],
+  ])("preserves %s through display and edit/save", (iso, display, edit, saved) => {
+    expect(formatDuration(iso)).toBe(display);
+    expect(formatDurationForEdit(iso)).toBe(edit);
+    expect(parseDurationToISO(iso)).toBe(iso);
+    expect(parseDurationToISO(formatDurationForEdit(iso))).toBe(saved);
+    expect(formatDuration(saved)).toBe(display);
+    expect(formatDurationForEdit(saved)).toBe(edit);
+  });
+
+  it.each(["P1Y", "P1M", "PT1H trailing", "prefix PT1H", "PT1.5H30M", "P1DT", "PTbad"]) (
+    "does not partially format unsupported or malformed duration %s", (input) => {
+      expect(formatDuration(input)).toBe(input);
+      expect(formatDurationForEdit(input)).toBe(input);
+    },
+  );
+
+  it.each([
+    ["30 minutes", "PT30M"], ["1 hr 30 min", "PT1H30M"],
+    ["90", "PT90M"], ["1h30m", "PT1H30M"], ["1:30", "PT1H30M"],
+    ["Prep 10 min", "PT10M"], ["1.5 hr 10 min", "PT1H40M"], ["1.5 hr", "PT1.5H"], ["90 seconds", "PT90S"], ["1m30s", "PT1M30S"],
+  ])("continues to accept human input %s", (input, iso) => {
+    expect(parseDurationToISO(input)).toBe(iso);
+  });
+
+  it.each(["PT0S", "P0D", "PT0H0M"]) ("keeps zero duration display empty for %s", (input) => {
+    expect(formatDuration(input)).toBeNull();
+    expect(formatDurationForEdit(input)).toBe("");
+    expect(parseDurationToISO(input)).toBe(input);
+  });
+});

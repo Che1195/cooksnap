@@ -63,29 +63,45 @@ export function getWeekOffsetForDate(date: Date): number {
   return Math.round(diffMs / (7 * 24 * 60 * 60 * 1000)) || 0;
 }
 
-export function formatDuration(iso: string | null | undefined): string | null {
-  if (!iso) return null;
-  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?/);
-  if (!match) return iso;
-  const hours = match[1] ? parseInt(match[1]) : 0;
-  const minutes = match[2] ? parseInt(match[2]) : 0;
-  if (hours && minutes) return `${hours}h ${minutes}m`;
-  if (hours) return `${hours}h`;
-  if (minutes) return `${minutes}m`;
-  return null;
+/** Recipe durations use fixed-length days, hours, minutes and seconds. */
+function parseISODuration(input: string): number[] | null {
+  const match = input.match(/^P(?:(\d+(?:[.,]\d+)?)D)?(?:T(?:(\d+(?:[.,]\d+)?)H)?(?:(\d+(?:[.,]\d+)?)M)?(?:(\d+(?:[.,]\d+)?)S)?)?$/);
+  if (!match || !match.slice(1).some(Boolean)) return null;
+  if (input.endsWith("T")) return null;
+  const components = match.slice(1);
+  // ISO permits a fraction only on the smallest supplied unit.
+  if (components.some((part, i) => part && /[.,]/.test(part) && components.slice(i + 1).some(Boolean))) return null;
+  const values = components.map((part) => Number(part?.replace(",", ".") ?? 0));
+  return values.every(Number.isFinite) ? values : null;
 }
 
-/** Converts an ISO 8601 duration (e.g. "PT1H30M") to a human-readable edit string (e.g. "1 hr 30 min"). Returns empty string for null/invalid input. */
+function durationParts(values: number[]): number[] {
+  const [days, hours, minutes, seconds] = values;
+  // Keep existing hour/minute displays (including PT90M), carrying only new units.
+  const totalHours = days * 24 + hours;
+  const totalSeconds = Number(((totalHours % 1) * 3600 + (minutes % 1) * 60 + seconds).toPrecision(15));
+  return [Math.floor(totalHours), Math.floor(minutes) + Math.floor(totalSeconds / 60), Number((totalSeconds % 60).toPrecision(15))];
+}
+
+function formatISODuration(input: string, units: string[]): string | null {
+  const values = parseISODuration(input);
+  if (!values) return null;
+  return durationParts(values)
+    .map((value, index) => value ? `${value}${units[index]}` : "")
+    .filter(Boolean)
+    .join(" ");
+}
+
+export function formatDuration(iso: string | null | undefined): string | null {
+  if (!iso || iso === "PT") return null;
+  const formatted = formatISODuration(iso, ["h", "m", "s"]);
+  return formatted === null ? iso : formatted || null;
+}
+
+/** Converts ISO recipe durations to editable text; preserves other source text. */
 export function formatDurationForEdit(iso: string | null | undefined): string {
-  if (!iso) return "";
-  const match = iso.match(/PT(?:(\d+)H)?(?:(\d+)M)?/);
-  if (!match) return iso;
-  const hours = match[1] ? parseInt(match[1]) : 0;
-  const minutes = match[2] ? parseInt(match[2]) : 0;
-  if (hours && minutes) return `${hours} hr ${minutes} min`;
-  if (hours) return `${hours} hr`;
-  if (minutes) return `${minutes} min`;
-  return "";
+  if (!iso || iso === "PT") return "";
+  return formatISODuration(iso, [" hr", " min", " sec"]) ?? iso;
 }
 
 /**
@@ -99,7 +115,9 @@ export function parseDurationToISO(input: string | null | undefined): string | n
   if (!trimmed) return null;
 
   // Already ISO 8601
-  if (/^PT(\d+H)?(\d+M)?$/.test(trimmed) && trimmed !== "PT") return trimmed;
+  if (parseISODuration(trimmed)) return trimmed;
+  // Do not partially reinterpret malformed or unsupported ISO source text.
+  if (/^P(?:T|\d)/.test(trimmed)) return null;
 
   // "1:30" format
   const colonMatch = trimmed.match(/^(\d+):(\d+)$/);
@@ -110,22 +128,29 @@ export function parseDurationToISO(input: string | null | undefined): string | n
     return `PT${h ? `${h}H` : ""}${m ? `${m}M` : ""}`;
   }
 
-  // Extract hours and minutes from natural language
+  // Extract hours, minutes and seconds from natural language
   let hours = 0;
   let minutes = 0;
+  let seconds = 0;
 
-  const hrMatch = trimmed.match(/(\d+)\s*(?:hrs?|hours?|h)(?=\s|\d|$)/i);
-  if (hrMatch) hours = parseInt(hrMatch[1]);
+  const hrMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:hrs?|hours?|h)(?=\s|\d|$)/i);
+  if (hrMatch) hours = Number(hrMatch[1]);
 
-  const minMatch = trimmed.match(/(\d+)\s*(?:mins?|minutes?|m)(?=\s|$)/i);
-  if (minMatch) minutes = parseInt(minMatch[1]);
+  const minMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:mins?|minutes?|m)(?=\s|\d|$)/i);
+  if (minMatch) minutes = Number(minMatch[1]);
+
+  const secMatch = trimmed.match(/(\d+(?:\.\d+)?)\s*(?:secs?|seconds?|s)(?=\s|$)/i);
+  if (secMatch) seconds = Number(secMatch[1]);
 
   // Plain number — treat as minutes
-  if (!hours && !minutes) {
+  if (!hours && !minutes && !seconds) {
     const plainNum = trimmed.match(/^(\d+)$/);
     if (plainNum) minutes = parseInt(plainNum[1]);
   }
 
-  if (!hours && !minutes) return null;
-  return `PT${hours ? `${hours}H` : ""}${minutes ? `${minutes}M` : ""}`;
+  if (!hours && !minutes && !seconds) return null;
+  if ((!Number.isInteger(hours) && (minutes || seconds)) || (!Number.isInteger(minutes) && seconds)) {
+    [hours, minutes, seconds] = durationParts([0, hours, minutes, seconds]);
+  }
+  return `PT${hours ? `${hours}H` : ""}${minutes ? `${minutes}M` : ""}${seconds ? `${seconds}S` : ""}`;
 }
