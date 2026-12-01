@@ -7,7 +7,6 @@ describe("migration upserts", () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
     await alice.mutation(api.users.ensure, {});
-    await alice.mutation(api.recipeGroups.ensureDefaults, {});
     const original = await alice.query(api.recipeGroups.list, {});
     await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: ALICE.email });
     const id = await t.mutation(internal.migration.upsertGroup, { legacyId: "g-1", userLegacyId: "sb-1", name: "Favorites", sortOrder: 0, isDefault: true });
@@ -21,8 +20,9 @@ describe("migration upserts", () => {
   it("dedupeDefaultGroups preserves populated groups and ambiguous defaults", async () => {
     const t = makeTest();
     expect(await t.mutation(internal.migration.dedupeDefaultGroups, { userLegacyId: "missing" })).toBe(0);
-    const alice = t.withIdentity(ALICE);
-    const userId = await alice.mutation(api.users.ensure, {});
+    const userId = await t.run((ctx) =>
+      ctx.db.insert("users", { clerkId: ALICE.subject, email: ALICE.email }),
+    );
     await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: ALICE.email });
     const group = { userId, name: "Favorites", sortOrder: 0, isDefault: true };
     const populated = await t.run((ctx) => ctx.db.insert("recipeGroups", group));
@@ -257,7 +257,6 @@ describe("migration action", () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
     const userId = await alice.mutation(api.users.ensure, {});
-    await alice.mutation(api.recipeGroups.ensureDefaults, {});
     await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: ALICE.email });
     const id = await t.mutation(internal.migration.upsertGroup, { legacyId: "g-1", userLegacyId: "sb-1", name: "Favorites", sortOrder: 0, isDefault: true });
     await t.run((ctx) => ctx.db.insert("recipeGroups", { userId, name: "Favorites", sortOrder: 0, isDefault: true }));
@@ -336,6 +335,7 @@ describe("migration action", () => {
   it("counts eligible images in dry run without writing or fetching images", async () => {
     const t = makeTest();
     const userId = await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    const groups = await t.run((ctx) => ctx.db.query("recipeGroups").collect());
     const { imageFetch } = mockSupabase({ ...tables, recipes: [recipe, { ...recipe, id: "r-2", image: "https://external.example.com/image.jpg" }, { ...recipe, id: "r-3", image: null }] });
     const summary = await t.action(internal.migration.run, { apply: false, skipUnmatched: false });
     expect(summary.users).toEqual({ read: 1, linked: 1, unmatched: [] });
@@ -344,9 +344,10 @@ describe("migration action", () => {
     expect(imageFetch).not.toHaveBeenCalled();
     expect((await t.run((ctx) => ctx.db.get(userId)))?.legacyId).toBeUndefined();
     await t.run(async (ctx) => {
-      for (const table of ["recipes", "recipeGroups", "recipeGroupMembers", "mealPlans", "mealTemplates", "issueReportMembers", "shoppingItems", "groceryItems", "checkedIngredients", "issueReports"] as const) {
+      for (const table of ["recipes", "recipeGroupMembers", "mealPlans", "mealTemplates", "issueReportMembers", "shoppingItems", "groceryItems", "checkedIngredients", "issueReports"] as const) {
         expect(await ctx.db.query(table).collect()).toEqual([]);
       }
+      expect(await ctx.db.query("recipeGroups").collect()).toEqual(groups);
       expect(await ctx.db.system.query("_storage").collect()).toEqual([]);
     });
   });
