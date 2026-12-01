@@ -1,12 +1,13 @@
 /**
- * POST /api/persist-image — copies a recipe's scraped image into Convex
- * storage so the recipe book doesn't rot when origin sites move their CDNs.
+ * POST /api/persist-image copies a recipe image into Convex storage so it
+ * stays available if the source URL changes.
  *
  * Body: { recipeId: string, imageUrl: string }
  * - imageUrl may be an http(s) URL (fetched with the shared SSRF controls)
  *   or a data:image/... URI (camera capture path) — decoded directly.
  * - The recipe must belong to the authenticated user.
- * - On success the recipe's image column is updated to the storage URL.
+ * - On attach, the recipe stores the Convex storage ID and URL. If the recipe
+ *   image changed during the upload, the route discards the upload and skips it.
  */
 
 import { promisify } from "node:util";

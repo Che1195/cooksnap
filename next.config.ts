@@ -23,7 +23,7 @@ const nextConfig: NextConfig = {
       {
         source: "/(.*)",
         headers: [
-          // CSP is set dynamically in middleware.ts with a per-request nonce (R3-6).
+          // Clerk's strict CSP in src/proxy.ts sets a per-request nonce (R3-6).
           // Only static security headers remain here.
           {
             key: "X-Content-Type-Options",
