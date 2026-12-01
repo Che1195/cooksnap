@@ -1,3 +1,4 @@
+// @vitest-environment node
 /**
  * Tests for the image persistence route (POST /api/persist-image).
  * Copies a scraped recipe image into Convex storage so the recipe book
@@ -11,10 +12,17 @@ vi.mock("@/lib/convex/server", () => ({ getConvexToken: vi.fn() }));
 
 vi.mock("node:dns/promises", () => ({
   default: {
-    resolve4: vi.fn().mockResolvedValue(["93.184.216.34"]),
-    resolve6: vi.fn().mockRejectedValue(new Error("No AAAA")),
+    lookup: vi.fn(),
   },
 }));
+
+vi.mock("node:https", () => ({ default: { request: vi.fn() } }));
+import dns from "node:dns/promises";
+import https from "node:https";
+import { EventEmitter } from "node:events";
+import { Readable } from "node:stream";
+import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
+import type { IncomingMessage, RequestOptions } from "node:http";
 
 import { NextRequest } from "next/server";
 import { POST } from "./route";
@@ -22,6 +30,28 @@ import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { ConvexError } from "convex/values";
 import { api } from "@convex/_generated/api";
 import { getConvexToken } from "@/lib/convex/server";
+
+
+function mockImageResponse(
+  headers: Record<string, string>,
+  body: Buffer[] | Readable = [Buffer.from([0xff, 0xd8, 0xff, 0xe0])],
+  statusCode = 200,
+  address = "93.184.216.34",
+) {
+  vi.mocked(https.request).mockImplementationOnce(((
+    _url: URL, options: RequestOptions, callback: (response: IncomingMessage) => void,
+  ) => {
+    expect(options.headers).toMatchObject({ Accept: "image/*" });
+    const lookup = vi.fn();
+    options.lookup?.(_url.hostname, {}, lookup);
+    expect(lookup).toHaveBeenCalledWith(null, address, 4);
+    expect(options.signal).toBeInstanceOf(AbortSignal);
+    return Object.assign(new EventEmitter(), {
+      end: () => callback(Object.assign(Array.isArray(body) ? Readable.from(body) : body, { statusCode, headers }) as IncomingMessage),
+    });
+  }) as typeof https.request);
+}
+
 
 const uploadUrl = "https://project.convex.cloud/upload";
 const imageUrl = "https://project.convex.cloud/api/storage/storage-1";
@@ -39,6 +69,8 @@ const recipe = { id: "recipe-1", title: "Pasta" } as unknown as Awaited<ReturnTy
 
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.mocked(dns.lookup).mockReset().mockResolvedValue([{ address: "93.184.216.34", family: 4 }] as never);
+  vi.mocked(https.request).mockReset();
   vi.mocked(fetchMutation).mockReset();
   vi.mocked(fetchQuery).mockReset();
   vi.mocked(getConvexToken).mockResolvedValue("tok");
@@ -58,6 +90,8 @@ describe("POST /api/persist-image", () => {
 
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
     expect(res.status).toBe(401);
+    expect(https.request).not.toHaveBeenCalled();
+    expect(dns.lookup).not.toHaveBeenCalled();
     expect(fetchQuery).not.toHaveBeenCalled();
     expect(fetchMutation).not.toHaveBeenCalled();
     expect(fetchSpy).not.toHaveBeenCalled();
@@ -73,8 +107,10 @@ describe("POST /api/persist-image", () => {
     vi.mocked(fetchQuery).mockResolvedValue(null);
     const fetchSpy = vi.spyOn(global, "fetch");
 
-    const res = await POST(createRequest({ recipeId: "not-mine", imageUrl: dataUri }));
+    const res = await POST(createRequest({ recipeId: "not-mine", imageUrl: "https://example.com/a.jpg" }));
     expect(res.status).toBe(404);
+    expect(https.request).not.toHaveBeenCalled();
+    expect(dns.lookup).not.toHaveBeenCalled();
     expect(await res.json()).toEqual({ error: "Recipe not found" });
     expect(fetchQuery).toHaveBeenCalledWith(api.recipes.get, { id: "not-mine" }, { token: "tok" });
     expect(fetchMutation).not.toHaveBeenCalled();
@@ -130,36 +166,144 @@ describe("POST /api/persist-image", () => {
   });
 
   it("blocks image hosts that resolve to private addresses", async () => {
-    const dns = (await import("node:dns/promises")).default;
-    vi.mocked(dns.resolve4).mockResolvedValueOnce(["10.0.0.1"]);
+    vi.mocked(dns.lookup).mockResolvedValueOnce([{ address: "10.0.0.1", family: 4 }] as never);
 
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://internal.example/a.jpg" }));
     expect(res.status).toBe(400);
     expect(fetchMutation).not.toHaveBeenCalled();
   });
 
-  it("rejects non-image content types", async () => {
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response("<html></html>", {
-        status: 200,
-        headers: { "Content-Type": "text/html" },
-      })
-    );
-
+  it("blocks a private redirect before opening its connection", async () => {
+    vi.mocked(dns.lookup)
+      .mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }] as never)
+      .mockResolvedValueOnce([{ address: "127.0.0.1", family: 4 }] as never);
+    mockImageResponse({ location: "https://private.example/image.jpg" }, [], 302);
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
-    expect(res.status).toBe(422);
+    expect(res.status).toBe(400);
+    expect(https.request).toHaveBeenCalledTimes(1);
+    expect(dns.lookup).toHaveBeenCalledTimes(2);
     expect(fetchMutation).not.toHaveBeenCalled();
+  });
 
+  it("pins every public redirect and uploads only the final image", async () => {
+    const cdnAddress = "93.184.216.35";
+    vi.mocked(dns.lookup)
+      .mockResolvedValueOnce([{ address: "93.184.216.34", family: 4 }] as never)
+      .mockResolvedValueOnce([{ address: cdnAddress, family: 4 }] as never);
+    mockImageResponse({ location: "https://cdn.example/image.jpg" }, [], 302);
+    mockImageResponse({ "content-type": "image/jpeg" }, undefined, 200, cdnAddress);
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce(Response.json({ storageId: "storage-1" }));
+    const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
+    expect(res.status).toBe(200);
+    expect(https.request).toHaveBeenCalledTimes(2);
+    expect(dns.lookup).toHaveBeenNthCalledWith(1, "example.com", { all: true });
+    expect(dns.lookup).toHaveBeenNthCalledWith(2, "cdn.example", { all: true });
+    expect(fetchSpy).toHaveBeenCalledTimes(1);
     fetchSpy.mockRestore();
   });
 
+  it.each([true, false])("rejects oversized images with advertised length %s", async (advertised) => {
+    mockImageResponse(
+      { "content-type": "image/jpeg", ...(advertised ? { "content-length": "5242881" } : {}) },
+      advertised ? [] : [Buffer.alloc(5 * 1024 * 1024 + 1)],
+    );
+    const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
+    expect(res.status).toBe(422);
+    expect(fetchMutation).not.toHaveBeenCalled();
+  });
+
+  it("keeps the 15-second deadline and reports transport timeouts", async () => {
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    vi.mocked(dns.lookup).mockRejectedValueOnce(new DOMException("deadline", "TimeoutError"));
+    const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
+    expect(res.status).toBe(504);
+    expect(timeout).toHaveBeenCalledWith(15_000);
+    expect(https.request).not.toHaveBeenCalled();
+    expect(fetchMutation).not.toHaveBeenCalled();
+    timeout.mockRestore();
+  });
+
+  it.each([
+    { encoding: "gzip", encode: gzipSync },
+    { encoding: "deflate", encode: deflateSync },
+    { encoding: "br", encode: brotliCompressSync },
+  ])("uploads decoded bytes for $encoding", async ({ encoding, encode }) => {
+    const png = Buffer.from(dataUri.split(",")[1], "base64");
+    mockImageResponse({ "content-type": "image/png", "content-encoding": encoding }, [encode(png)]);
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce(Response.json({ storageId: "storage-1" }));
+    try {
+      expect((await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/image.png" }))).status).toBe(200);
+      expect(fetchSpy).toHaveBeenCalledWith(uploadUrl, {
+        method: "POST", headers: { "Content-Type": "image/png" }, body: png,
+      });
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it("enforces the limit on decoded image bytes", async () => {
+    const oversized = Buffer.alloc(5 * 1024 * 1024 + 1);
+    mockImageResponse({ "content-type": "image/png", "content-encoding": "gzip" }, [gzipSync(oversized)]);
+    const result = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/image.png" }));
+    expect(result.status).toBe(422);
+    expect(fetchMutation).not.toHaveBeenCalled();
+  });
+
+  const earlyRejections: Array<{ status: number; headers: Record<string, string>; expected: number }> = [
+    { status: 404, headers: {}, expected: 502 },
+    { status: 200, headers: { "content-type": "text/html" }, expected: 422 },
+    { status: 200, headers: { "content-type": "image/gif", "content-length": "5242881" }, expected: 422 },
+    { status: 200, headers: { "content-type": "image/gif", "content-encoding": "unknown" }, expected: 422 },
+  ];
+  it.each(earlyRejections)(
+    "releases an unread source body on early rejection ($expected)", async ({ headers, status, expected }) => {
+      const source = new Readable({ read() {} });
+      mockImageResponse(headers, source, status);
+      const result = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.gif" }));
+      expect(result.status).toBe(expected);
+      expect(source.destroyed).toBe(true);
+      expect(fetchMutation).not.toHaveBeenCalled();
+    },
+  );
+
+  it("returns 400 for an unresolvable source or invalid redirect location", async () => {
+    const request = () => POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
+    vi.mocked(dns.lookup).mockRejectedValueOnce(new Error("unresolvable name"));
+    expect((await request()).status).toBe(400);
+    mockImageResponse({ location: "http://" }, [], 302);
+    expect((await request()).status).toBe(400);
+    expect(fetchMutation).not.toHaveBeenCalled();
+  });
+
+  it("returns 504 when the deadline interrupts the image body", async () => {
+    const controller = new AbortController();
+    const timeout = vi.spyOn(AbortSignal, "timeout").mockReturnValueOnce(controller.signal);
+    try {
+      const source = new Readable({
+        read() {
+          controller.abort(new DOMException("deadline", "TimeoutError"));
+          this.destroy(new Error("connection closed"));
+        },
+      });
+      mockImageResponse({ "content-type": "image/jpeg" }, source);
+      const result = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
+      expect(result.status).toBe(504);
+      expect(fetchMutation).not.toHaveBeenCalled();
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it("rejects non-image content types", async () => {
+    mockImageResponse({ "Content-Type": "text/html" });
+    const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
+    expect(res.status).toBe(422);
+    expect(fetchMutation).not.toHaveBeenCalled();
+  });
+
   it("uploads the image and updates the recipe on success", async () => {
-    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce(
-      new Response(new Uint8Array([0xff, 0xd8, 0xff, 0xe0]), {
-        status: 200,
-        headers: { "Content-Type": "image/jpeg" },
-      })
-    ).mockResolvedValueOnce(Response.json({ storageId: "storage-1" }));
+    mockImageResponse({ "Content-Type": "image/jpeg" });
+    const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValueOnce(Response.json({ storageId: "storage-1" }));
 
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "https://example.com/a.jpg" }));
     const body = await res.json();
@@ -178,6 +322,14 @@ describe("POST /api/persist-image", () => {
     fetchSpy.mockRestore();
   });
 
+  it("rejects a data image larger than the decoded byte cap", async () => {
+    const encoded = Buffer.alloc(5 * 1024 * 1024 + 1).toString("base64");
+    const result = await POST(createRequest({ recipeId: "recipe-1", imageUrl: "data:image/jpeg;base64," + encoded }));
+    expect(result.status).toBe(422);
+    expect(https.request).not.toHaveBeenCalled();
+    expect(fetchMutation).not.toHaveBeenCalled();
+  });
+
   it("accepts data-URI images without fetching the source", async () => {
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
       Response.json({ storageId: "storage-1" })
@@ -186,6 +338,8 @@ describe("POST /api/persist-image", () => {
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
 
     expect(res.status).toBe(200);
+    expect(https.request).not.toHaveBeenCalled();
+    expect(dns.lookup).not.toHaveBeenCalled();
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect(fetchSpy).toHaveBeenCalledWith(uploadUrl, {
       method: "POST",

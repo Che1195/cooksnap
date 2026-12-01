@@ -9,6 +9,8 @@
  * - On success the recipe's image column is updated to the storage URL.
  */
 
+import { promisify } from "node:util";
+import { brotliDecompress, unzip } from "node:zlib";
 import { NextRequest, NextResponse } from "next/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { ConvexError } from "convex/values";
@@ -18,32 +20,29 @@ import { getConvexToken } from "@/lib/convex/server";
 import {
   SSRFError,
   PayloadTooLargeError,
-  safeFetch,
   readBytesWithLimit,
 } from "@/lib/safe-fetch";
+import { pinnedRecipeFetch } from "@/lib/recipe-capture-fetch";
 
 const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // matches the scrape route's cap
 const FETCH_TIMEOUT_MS = 15_000;
 
-/** Allowed image content types and their file extensions. */
-const IMAGE_EXTENSIONS: Record<string, string> = {
-  "image/jpeg": "jpg",
-  "image/png": "png",
-  "image/webp": "webp",
-  "image/gif": "gif",
-  "image/avif": "avif",
-};
+const IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp", "image/gif", "image/avif"]);
+const decompressBrotli = promisify(brotliDecompress);
+const decompressZlib = promisify(unzip);
 
 /** Decode a data:image/...;base64,... URI. Returns null when invalid. */
 function decodeDataUri(uri: string): { bytes: Uint8Array; contentType: string } | null {
   const match = uri.match(/^data:(image\/[a-z+.-]+);base64,(.+)$/i);
   if (!match) return null;
   const contentType = match[1].toLowerCase();
-  if (!IMAGE_EXTENSIONS[contentType]) return null;
+  if (!IMAGE_TYPES.has(contentType)) return null;
   try {
-    const bytes = Uint8Array.from(Buffer.from(match[2], "base64"));
-    if (bytes.byteLength === 0 || bytes.byteLength > MAX_IMAGE_BYTES) return null;
-    return { bytes, contentType };
+    // One byte of headroom distinguishes a full image from a truncated decode.
+    const decoded = Buffer.alloc(Math.min(Buffer.byteLength(match[2], "base64"), MAX_IMAGE_BYTES + 1));
+    const length = decoded.write(match[2], "base64");
+    if (!length || length > MAX_IMAGE_BYTES) return null;
+    return { bytes: decoded.subarray(0, length), contentType };
   } catch {
     return null;
   }
@@ -106,28 +105,38 @@ export async function POST(request: NextRequest) {
         );
       }
 
-      const response = await safeFetch(
-        parsedUrl,
-        AbortSignal.timeout(FETCH_TIMEOUT_MS),
-        "image/*"
-      );
+      const deadline = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+      const response = await pinnedRecipeFetch(parsedUrl, deadline, { accept: "image/*" });
+      try {
+        if (!response.ok) {
+          return NextResponse.json({ error: `Failed to fetch image (${response.status}).` }, { status: 502 });
+        }
+        contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
+        if (!IMAGE_TYPES.has(contentType)) {
+          return NextResponse.json({ error: "The URL did not return a supported image." }, { status: 422 });
+        }
+        const encoding = response.headers.get("content-encoding")?.trim().toLowerCase() || "identity";
+        if (!["identity", "gzip", "x-gzip", "deflate", "br"].includes(encoding)) {
+          return NextResponse.json({ error: "Unsupported image content encoding." }, { status: 422 });
+        }
 
-      if (!response.ok) {
-        return NextResponse.json(
-          { error: `Failed to fetch image (${response.status}).` },
-          { status: 502 }
-        );
+        bytes = await readBytesWithLimit(response, MAX_IMAGE_BYTES);
+        if (encoding !== "identity") {
+          const decompress = encoding === "br" ? decompressBrotli : decompressZlib;
+          try {
+            bytes = await decompress(bytes, { maxOutputLength: MAX_IMAGE_BYTES });
+          } catch {
+            return NextResponse.json({ error: "Invalid or oversized encoded image." }, { status: 422 });
+          }
+        }
+        deadline.throwIfAborted();
+      } catch (error) {
+        // Node may report a timed-out body read as a closed connection.
+        deadline.throwIfAborted();
+        throw error;
+      } finally {
+        if (!response.bodyUsed) await response.body?.cancel().catch(() => {});
       }
-
-      contentType = (response.headers.get("content-type") ?? "").split(";")[0].trim().toLowerCase();
-      if (!IMAGE_EXTENSIONS[contentType]) {
-        return NextResponse.json(
-          { error: "The URL did not return a supported image." },
-          { status: 422 }
-        );
-      }
-
-      bytes = await readBytesWithLimit(response, MAX_IMAGE_BYTES);
     }
 
     const uploadUrl = await fetchMutation(api.images.generateUploadUrl, {}, { token });

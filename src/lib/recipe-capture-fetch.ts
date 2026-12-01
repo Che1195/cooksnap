@@ -21,7 +21,7 @@ function publicAddress(address: string) {
 export async function pinnedRecipeFetch(
   initial: URL,
   signal: AbortSignal,
-  options: { redirect?: "follow" | "manual" } = {},
+  options: { redirect?: "follow" | "manual"; accept?: string } = {},
 ): Promise<Response> {
   let url = initial;
   for (let hop = 0; hop <= 5; hop++) {
@@ -41,7 +41,11 @@ export async function pinnedRecipeFetch(
       signal.addEventListener("abort", aborted, { once: true });
       dns
         .lookup(hostname, { all: true })
-        .then(resolve, reject)
+        .then(resolve, (error: unknown) => {
+          if (signal.aborted) reject(signal.reason);
+          else if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) reject(error);
+          else reject(new SSRFError("Could not resolve hostname."));
+        })
         .finally(() => signal.removeEventListener("abort", aborted));
     });
     const records = Array.isArray(addresses) ? addresses : [addresses];
@@ -66,7 +70,7 @@ export async function pinnedRecipeFetch(
             else callback(null, address.address, address.family);
           },
           headers: {
-            Accept: "text/html,application/xhtml+xml",
+            Accept: options.accept ?? "text/html,application/xhtml+xml",
             "User-Agent": "CookSnap/1.0",
             "Accept-Encoding": "identity",
           },
@@ -108,7 +112,11 @@ export async function pinnedRecipeFetch(
     )
       return response;
     await response.body?.cancel();
-    url = new URL(response.headers.get("location")!, url);
+    try {
+      url = new URL(response.headers.get("location")!, url);
+    } catch {
+      throw new SSRFError("Redirect contained an invalid URL.");
+    }
   }
   throw new SSRFError("Too many redirects.");
 }
