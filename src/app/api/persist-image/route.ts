@@ -149,13 +149,16 @@ export async function POST(request: NextRequest) {
     const { storageId } = (await upload.json()) as { storageId: Id<"_storage"> };
 
     try {
-      const image = await fetchMutation(api.images.attach, { recipeId: recipeId as Id<"recipes">, storageId }, { token });
+      const image = await fetchMutation(api.images.attach, { recipeId: recipeId as Id<"recipes">, storageId, expectedImage: imageUrl }, { token });
       return NextResponse.json({ image });
     } catch (attachError) {
       // The blob is already in storage and nothing references it — drop it
       // rather than leak it. Best effort: the response still reports attach.
       await fetchMutation(api.images.discard, { storageId }, { token }).catch(() => {});
       const reason = attachError instanceof ConvexError ? attachError.data : undefined;
+      if (reason === "Recipe image changed") {
+        return NextResponse.json({ skipped: true }, { status: 200 });
+      }
       if (reason === "Recipe not found") {
         return NextResponse.json({ error: "Recipe not found" }, { status: 404 });
       }

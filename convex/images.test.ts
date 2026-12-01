@@ -13,14 +13,54 @@ describe("images", () => {
     const first = await t.run((ctx) => ctx.storage.store(new Blob(["one"])));
     const second = await t.run((ctx) => ctx.storage.store(new Blob(["two"])));
 
-    const url = await alice.mutation(api.images.attach, { recipeId, storageId: first });
+    const url = await alice.mutation(api.images.attach, { recipeId, storageId: first, expectedImage: null });
     expect(url).toBeTruthy();
     expect(await t.run((ctx) => ctx.db.get(recipeId))).toMatchObject({ imageStorageId: first, image: url });
 
-    await alice.mutation(api.images.attach, { recipeId, storageId: second });
+    await alice.mutation(api.images.attach, { recipeId, storageId: second, expectedImage: url });
     expect((await t.run((ctx) => ctx.db.get(recipeId)))?.imageStorageId).toBe(second);
     expect(await t.run((ctx) => ctx.storage.getUrl(first))).toBeNull();
     expect(await t.run((ctx) => ctx.storage.getUrl(second))).not.toBeNull();
+  });
+
+  it.each(["replace", "remove", "attach newer"] as const)(
+    "keeps the latest image when a delayed upload finishes after %s", async (change) => {
+      const t = makeTest();
+      const alice = t.withIdentity(ALICE);
+      await alice.mutation(api.users.ensure, {});
+      const source = "https://example.com/original.jpg";
+      const replacement = "https://example.com/replacement.jpg";
+      const recipeId = await alice.mutation(api.recipes.create, { ...scraped, image: source });
+      const delayed = await t.run((ctx) => ctx.storage.store(new Blob(["old"])));
+      await alice.mutation(api.recipes.update, {
+        id: recipeId, updates: { image: change === "remove" ? null : replacement },
+      });
+      const newer = change === "attach newer"
+        ? await t.run((ctx) => ctx.storage.store(new Blob(["new"]))) : undefined;
+      if (newer) {
+        await alice.mutation(api.images.attach, { recipeId, storageId: newer, expectedImage: replacement });
+      }
+      const before = await t.run((ctx) => ctx.db.get(recipeId));
+      await expect(alice.mutation(api.images.attach, {
+        recipeId, storageId: delayed, expectedImage: source,
+      })).rejects.toThrow("Recipe image changed");
+      await alice.mutation(api.images.discard, { storageId: delayed });
+      expect(await t.run((ctx) => ctx.db.get(recipeId))).toEqual(before);
+      expect(await t.run((ctx) => ctx.storage.getUrl(delayed))).toBeNull();
+      if (newer) expect(await t.run((ctx) => ctx.storage.getUrl(newer))).not.toBeNull();
+    },
+  );
+
+  it("saves an unchanged source after an unrelated recipe edit", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+    const source = "https://example.com/original.jpg";
+    const recipeId = await alice.mutation(api.recipes.create, { ...scraped, image: source });
+    const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["image"])));
+    await alice.mutation(api.recipes.update, { id: recipeId, updates: { title: "New title" } });
+    const image = await alice.mutation(api.images.attach, { recipeId, storageId, expectedImage: source });
+    expect(await t.run((ctx) => ctx.db.get(recipeId))).toMatchObject({ title: "New title", image, imageStorageId: storageId });
   });
 
   it("refuses a storage id another user's recipe already points at", async () => {
@@ -33,8 +73,8 @@ describe("images", () => {
     const bobRecipe = await bob.mutation(api.recipes.create, scraped);
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["shared"])));
 
-    await alice.mutation(api.images.attach, { recipeId: aliceRecipe, storageId });
-    await expect(bob.mutation(api.images.attach, { recipeId: bobRecipe, storageId })).rejects.toThrow("File not found");
+    await alice.mutation(api.images.attach, { recipeId: aliceRecipe, storageId, expectedImage: null });
+    await expect(bob.mutation(api.images.attach, { recipeId: bobRecipe, storageId, expectedImage: null })).rejects.toThrow("File not found");
     expect((await t.run((ctx) => ctx.db.get(bobRecipe)))?.imageStorageId).toBeUndefined();
     // Alice's file survives the rejected attach.
     expect(await t.run((ctx) => ctx.storage.getUrl(storageId))).not.toBeNull();
@@ -48,7 +88,7 @@ describe("images", () => {
     await bob.mutation(api.users.ensure, {});
     const aliceRecipe = await alice.mutation(api.recipes.create, scraped);
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["x"])));
-    await expect(bob.mutation(api.images.attach, { recipeId: aliceRecipe, storageId })).rejects.toThrow("Recipe not found");
+    await expect(bob.mutation(api.images.attach, { recipeId: aliceRecipe, storageId, expectedImage: null })).rejects.toThrow("Recipe not found");
   });
 
   it("discard deletes an unreferenced file and leaves a referenced one alone", async () => {
@@ -58,7 +98,7 @@ describe("images", () => {
     const recipeId = await alice.mutation(api.recipes.create, scraped);
     const orphan = await t.run((ctx) => ctx.storage.store(new Blob(["orphan"])));
     const attached = await t.run((ctx) => ctx.storage.store(new Blob(["attached"])));
-    await alice.mutation(api.images.attach, { recipeId, storageId: attached });
+    await alice.mutation(api.images.attach, { recipeId, storageId: attached, expectedImage: null });
 
     await alice.mutation(api.images.discard, { storageId: orphan });
     expect(await t.run((ctx) => ctx.storage.getUrl(orphan))).toBeNull();
