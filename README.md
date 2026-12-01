@@ -36,7 +36,7 @@ Browser tests need a running app, Clerk keys in `.env.local`, and a **disposable
 
 ## Offline
 
-The app works offline in the ways that matter for cooking and shopping: the store snapshot is cached in `localStorage` (instant cold start, stale-while-revalidate), a service worker (`public/sw.js`, production only) caches the app shell and pages, and shopping/grocery checkbox toggles made offline are queued and replayed automatically when the connection returns.
+In production, the service worker (`public/sw.js`) caches the app shell and pages. When Convex is disconnected, the recipe, shopping, and grocery lists can show the signed-in user's last saved snapshot from `localStorage`. These lists are read-only until Convex reconnects, including their checkboxes.
 
 ## Environment
 

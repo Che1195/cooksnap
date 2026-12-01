@@ -12,6 +12,8 @@ export async function POST() {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
   }
 
+  // Delete Convex data while the Clerk identity can still authorize the purge.
+  // If Clerk deletion fails, the user can sign in and retry.
   try {
     await fetchMutation(api.users.deleteAccount, {}, { token });
   } catch (error) {

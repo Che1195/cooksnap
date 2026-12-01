@@ -1,11 +1,11 @@
 /**
- * Core-loop smoke test: login → scrape → save → plan → shop → check.
+ * Core-loop smoke test: scrape → save → plan → shop → check.
  *
  * The scrape network call is mocked (deterministic fixture); everything
- * after it runs for real against the Convex dev deployment. Sign-in uses
- * Clerk's testing token. Requires a DISPOSABLE Clerk dev-instance user
- * named by E2E_CLERK_USER_EMAIL; the spec cleans up the
- * recipe it creates but is not guaranteed to leave zero residue on failure.
+ * after it runs for real against the Convex dev deployment. Global setup
+ * signs in using Clerk's testing token for the disposable Clerk dev-instance
+ * user named by E2E_CLERK_USER_EMAIL. The spec cleans up the recipe it creates
+ * but may leave test data behind on failure.
  */
 
 import { test, expect } from "@playwright/test";
@@ -34,7 +34,7 @@ test.describe("core loop", () => {
     "Set E2E_CLERK_USER_EMAIL (a Clerk dev-instance test user) to run"
   );
 
-  test("login → scrape → save → plan → shop → check", async ({ page }) => {
+  test("scrape → save → plan → shop → check", async ({ page }) => {
     // Deterministic scrape — no external network
     await page.route("**/api/scrape", (route) => {
       const body = route.request().postDataJSON() as { importId: string };

@@ -1,7 +1,7 @@
 import { clerk, clerkSetup } from "@clerk/testing/playwright";
 import { test as setup } from "@playwright/test";
 import { mkdir, writeFile } from "node:fs/promises";
-import path from "path";
+import path from "node:path";
 
 setup.describe.configure({ mode: "serial" });
 
@@ -9,8 +9,6 @@ const authFile = path.join(__dirname, "../playwright/.clerk/user.json");
 
 setup("clerk testing token", async () => {
   if (process.env.E2E_CLERK_USER_EMAIL) {
-    process.env.CLERK_PUBLISHABLE_KEY ??=
-      process.env.NEXT_PUBLIC_CLERK_PUBLISHABLE_KEY;
     await clerkSetup();
   }
 });
