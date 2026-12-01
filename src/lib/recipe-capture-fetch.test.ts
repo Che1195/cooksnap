@@ -5,12 +5,37 @@ import https from "node:https";
 import { Readable } from "node:stream";
 import { EventEmitter } from "node:events";
 import type { IncomingMessage, RequestOptions } from "node:http";
-import { pinnedRecipeFetch } from "./recipe-capture-fetch";
+import { pinnedRecipeFetch, publicAddress } from "./recipe-capture-fetch";
 vi.mock("node:dns/promises", () => ({ default: { lookup: vi.fn() } }));
 vi.mock("node:https", () => ({ default: { request: vi.fn() } }));
 beforeEach(() => {
   vi.resetAllMocks();
 });
+describe("public address classification", () => {
+  it.each([
+    "2002::", "2002:ffff:ffff:ffff:ffff:ffff:ffff:ffff",
+    "2001:db8::", "2001:0DB8:ffff:ffff:ffff:ffff:ffff:ffff",
+    "3fff::", "3FFF:0FFF:ffff:ffff:ffff:ffff:ffff:ffff",
+    "2001::1", "2001:0000:1::1",
+    "::", "::1", "::ffff:192.0.2.1", "64:ff9b::1",
+    "fc00::1", "fd00::1", "fe80::1", "ff02::1", "4000::1",
+    "127.0.0.1", "10.0.0.1", "192.0.0.1", "192.88.99.1",
+    "192.0.2.1", "224.0.0.1", "240.0.0.1", "not-an-address",
+  ])("rejects %s", (address) => {
+    expect(publicAddress(address)).toBe(false);
+  });
+
+  it.each([
+    "2001:4860:4860::8888", "2606:4700:4700::1111",
+    "2001:db7:ffff:ffff:ffff:ffff:ffff:ffff", "2001:db9::",
+    "2001:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "2003::",
+    "3ffe:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "3fff:1000::",
+    "3FFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF", "93.184.216.34",
+  ])("preserves public-range address %s", (address) => {
+    expect(publicAddress(address)).toBe(true);
+  });
+});
+
 describe("pinned recipe transport", () => {
   it.each([
     "127.0.0.1",

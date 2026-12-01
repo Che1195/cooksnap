@@ -6,13 +6,22 @@ import { isIP } from "node:net";
 import { Readable } from "node:stream";
 import { isBlockedIP, SSRFError } from "./safe-fetch";
 
-function publicAddress(address: string) {
+export function publicAddress(address: string) {
   if (isBlockedIP(address)) return false;
   // IPv6 permits only global unicast; reject mapped and translation ranges.
-  if (isIP(address) === 6)
+  if (isIP(address) === 6) {
+    // Only the first two hextets are needed for these prefixes. An empty
+    // second hextet is a compressed zero; numeric comparison handles padding.
+    const [first, second] = address.split(":");
+    const prefix = Number.parseInt(first, 16);
+    const subnet = Number.parseInt(second || "0", 16);
     return (
-      /^[23][0-9a-f]{3}:/i.test(address) && !/^2001:(?:db8|0):/i.test(address)
+      prefix >= 0x2000 && prefix <= 0x3fff &&
+      prefix !== 0x2002 && // 2002::/16: 6to4
+      !(prefix === 0x2001 && (subnet === 0xdb8 || subnet === 0)) &&
+      !(prefix === 0x3fff && subnet <= 0x0fff) // 3fff::/20: documentation
     );
+  }
   return (
     isIP(address) === 4 &&
     !/^(?:192\.0\.0\.|192\.88\.99\.|22[4-9]\.|23\d\.)/.test(address)
