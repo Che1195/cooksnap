@@ -238,6 +238,10 @@ describe("recipe duration display and edit/save round trips", () => {
   it.each([
     ["P0DT1H30M", "1h 30m", "1 hr 30 min", "PT1H30M"],
     ["PT1.5H", "1h 30m", "1 hr 30 min", "PT1H30M"],
+    ["PT24.1H", "24h 6m", "24 hr 6 min", "PT24H6M"],
+    ["P1.1D", "26h 24m", "26 hr 24 min", "PT26H24M"],
+    ["PT123.02M", "123m 1.2s", "123 min 1.2 sec", "PT123M1.2S"],
+    ["PT60.01S", "1m 0.01s", "1 min 0.01 sec", "PT1M0.01S"],
     ["PT90S", "1m 30s", "1 min 30 sec", "PT1M30S"],
     ["P1DT2H30M", "26h 30m", "26 hr 30 min", "PT26H30M"],
     ["P1D", "24h", "24 hr", "PT24H"],

@@ -78,9 +78,22 @@ function parseISODuration(input: string): number[] | null {
 function durationParts(values: number[]): number[] {
   const [days, hours, minutes, seconds] = values;
   // Keep existing hour/minute displays (including PT90M), carrying only new units.
-  const totalHours = days * 24 + hours;
-  const totalSeconds = Number(((totalHours % 1) * 3600 + (minutes % 1) * 60 + seconds).toPrecision(15));
-  return [Math.floor(totalHours), Math.floor(minutes) + Math.floor(totalSeconds / 60), Number((totalSeconds % 60).toPrecision(15))];
+  // Split decimal fractions before scaling. Subtracting the integral part of
+  // 24.1 in binary floating point would turn six minutes into extra seconds.
+  function fraction(value: number): number {
+    if (value < 1) return value;
+    const digits = value.toString().split(".")[1];
+    return digits ? Number(`0.${digits}`) : 0;
+  }
+  const dayHours = Number((fraction(days) * 24).toPrecision(15));
+  const wholeHours = Math.floor(days) * 24 + Math.floor(dayHours) + Math.floor(hours);
+  const extraSeconds = (fraction(dayHours) + fraction(hours)) * 3600 + fraction(minutes) * 60;
+  const totalSeconds = Number((extraSeconds + seconds).toPrecision(15));
+  return [
+    wholeHours,
+    Math.floor(minutes) + Math.floor(totalSeconds / 60),
+    Math.floor(totalSeconds) % 60 + fraction(totalSeconds),
+  ];
 }
 
 function formatISODuration(input: string, units: string[]): string | null {
