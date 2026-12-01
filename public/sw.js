@@ -7,8 +7,9 @@
  *   navigations (HTML)               → network-first, cached page fallback
  *   /api, /auth, cross-origin        → untouched (never cached)
  *
- * Data offline is handled in the app layer: the Zustand store snapshot is
- * persisted to localStorage and list toggles queue for replay when online.
+ * Data offline is handled in the app layer: per-user read-only snapshots of
+ * recipes and shopping lists are persisted in localStorage, and edits stay
+ * disabled while offline or disconnected.
  */
 
 const STATIC_CACHE = "cooksnap-static-v1";

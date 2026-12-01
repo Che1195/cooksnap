@@ -6,8 +6,8 @@ import { useEffect } from "react";
  * Offline bootstrap: registers the service worker (production only — the SW
  * would fight HMR in dev).
  *
- * Replaying queued offline writes is gone: Convex holds writes in its own
- * client queue and flushes them when the WebSocket reconnects.
+ * Replaying queued offline writes is gone: offline views render read-only
+ * per-user snapshots from localStorage while mutating controls stay disabled.
  */
 export function OfflineSupport() {
   useEffect(() => {
