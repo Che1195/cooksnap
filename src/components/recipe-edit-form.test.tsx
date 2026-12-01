@@ -110,3 +110,28 @@ it("keeps dirty edits when internal navigation is declined", () => {
   fireEvent.click(screen.getByRole("link", { name: "Recipes" }));
   expect(navigate).toHaveBeenCalledOnce();
 });
+
+
+it.each([
+  ["P0DT1H30M", "1 hr 30 min", "PT1H30M"],
+  ["PT1.5H", "1 hr 30 min", "PT1H30M"],
+  ["PT90S", "1 min 30 sec", "PT1M30S"],
+])("shows and saves imported duration %s without losing time", async (iso, edit, saved) => {
+  render(
+    <RecipeEditForm
+      recipe={{ ...recipe, prepTime: iso, cookTime: iso, totalTime: iso }}
+      onSave={vi.fn()}
+      onCancel={vi.fn()}
+    />,
+  );
+  for (const label of ["Prep time", "Cook time", "Total time"]) {
+    const input = screen.getByLabelText<HTMLInputElement>(label);
+    expect(input.value).toBe(edit);
+    // A harmless whitespace edit exercises parsing instead of untouched-value preservation.
+    fireEvent.change(input, { target: { value: `${edit} ` } });
+  }
+  fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(update).toHaveBeenCalledWith("r1", {
+    prepTime: saved, cookTime: saved, totalTime: saved,
+  }));
+});

@@ -1,6 +1,7 @@
 import React from "react";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { RecipeCard } from "./recipe-card";
 import { RecipeDetail } from "./recipe-detail";
 import { CookingView } from "./cooking-view";
 import { useRecipeStore } from "@/stores/recipe-store";
@@ -102,4 +103,22 @@ describe("shared recipe projection consumers", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reset amounts" }));
     expect(screen.getByText("4 servings")).toBeTruthy();
   });
+});
+
+
+it.each([
+  ["P0DT1H30M", "1h 30m"],
+  ["PT1.5H", "1h 30m"],
+  ["PT90S", "1m 30s"],
+])("renders duration %s consistently in normal display callers", (iso, display) => {
+  const timedRecipe = { ...recipe, totalTime: iso };
+  const card = render(<RecipeCard recipe={timedRecipe} />);
+  expect(screen.getByText(display)).toBeTruthy();
+  card.unmount();
+  const detail = render(<RecipeDetail recipe={timedRecipe} />);
+  expect(screen.getByText(`Total: ${display}`)).toBeTruthy();
+  detail.unmount();
+  useRecipeStore.getState().startCooking(recipe.id, 1);
+  render(<CookingView recipe={timedRecipe} />);
+  expect(screen.getByText(display)).toBeTruthy();
 });
