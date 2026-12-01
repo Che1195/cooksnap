@@ -2,6 +2,17 @@ import { expect, it } from "vitest";
 import { api } from "./_generated/api";
 import { ALICE, BOB, makeTest } from "./test.setup";
 
+it("rejects empty and whitespace-only template names", async () => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  await alice.mutation(api.users.ensure, {});
+  const days = { "0": { breakfast: [], lunch: [], dinner: [], snack: [] } };
+  for (const name of ["", "   "]) {
+    await expect(alice.mutation(api.mealTemplates.save, { name, days })).rejects.toThrow("Template name is required");
+  }
+  expect(await alice.query(api.mealTemplates.list, {})).toEqual([]);
+});
+
 it("rejects deleted, foreign, and malformed recipe references in saved templates", async () => {
   const t = makeTest();
   const alice = t.withIdentity(ALICE);

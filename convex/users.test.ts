@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { api } from "./_generated/api";
+import type { Id, TableNames } from "./_generated/dataModel";
 import { ALICE, BOB, makeTest } from "./test.setup";
 
 describe("users", () => {
@@ -96,103 +97,69 @@ describe("users", () => {
     ).rejects.toThrow();
   });
 
-  it("deleteAccount removes every owned row", async () => {
+  it("deleteAccount removes every owned row and preserves the other user's rows", async () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
-    const userId = await alice.mutation(api.users.ensure, {});
-    await t.run(async (ctx) => {
-      const recipeId = await ctx.db.insert("recipes", {
-        userId,
-        title: "T",
-        sourceUrl: "",
-        isFavorite: false,
-        ingredients: [],
-        instructions: [],
-        tags: [],
-      });
-      await ctx.db.insert("shoppingItems", {
-        userId,
-        text: "x",
-        checked: false,
-        recipeId,
-      });
-      await ctx.db.insert("mealPlans", {
-        userId,
-        date: "2026-09-14",
-        mealType: "dinner",
-        recipeId,
-        isLeftover: false,
-        position: 0,
-      });
-      const groupId = await ctx.db.insert("recipeGroups", {
-        userId,
-        name: "Weeknight",
-        sortOrder: 1,
-        isDefault: false,
-      });
-      await ctx.db.insert("recipeGroupMembers", { groupId, recipeId });
-    });
+    const aliceId = await alice.mutation(api.users.ensure, {});
     const bobId = await t.withIdentity(BOB).mutation(api.users.ensure, {});
-    await t.run(async (ctx) => {
+
+    const seedOwnedRows = (userId: Id<"users">) => t.run(async (ctx) => {
+      const group = await ctx.db.query("recipeGroups")
+        .withIndex("by_user", (q) => q.eq("userId", userId)).unique();
+      if (!group) throw new Error("Expected a Favorites group from users.ensure");
       const recipeId = await ctx.db.insert("recipes", {
-        userId: bobId,
-        title: "Bob's recipe",
+        userId,
+        title: "Rice",
         sourceUrl: "",
         isFavorite: false,
-        ingredients: [],
-        instructions: [],
+        ingredients: ["rice"],
+        instructions: ["Cook"],
         tags: [],
       });
-      await ctx.db.insert("shoppingItems", {
-        userId: bobId,
-        text: "Bob's item",
-        checked: false,
-        recipeId,
-      });
-      await ctx.db.insert("mealPlans", {
-        userId: bobId,
-        date: "2026-09-15",
-        mealType: "dinner",
-        recipeId,
-        isLeftover: false,
-        position: 0,
-      });
-    });
-    await alice.mutation(api.users.deleteAccount, {});
-    const counts = await t.run(async (ctx) => {
-      const users = await ctx.db.query("users").collect();
-      const recipes = await ctx.db.query("recipes").collect();
-      const shopping = await ctx.db.query("shoppingItems").collect();
-      const plans = await ctx.db.query("mealPlans").collect();
-      const groups = await ctx.db.query("recipeGroups").collect();
-      const countOwnedRows = (ownerId: typeof userId) => ({
-        users: users.filter((row) => row._id === ownerId).length,
-        recipes: recipes.filter((row) => row.userId === ownerId).length,
-        shopping: shopping.filter((row) => row.userId === ownerId).length,
-        plans: plans.filter((row) => row.userId === ownerId).length,
-        groups: groups.filter((row) => row.userId === ownerId).length,
-      });
+      const dinner = { recipeId, isLeftover: false, position: 0 };
+      const listItem = { userId, text: "rice", checked: false };
+
       return {
-        alice: countOwnedRows(userId),
-        bob: countOwnedRows(bobId),
-        members: (await ctx.db.query("recipeGroupMembers").collect()).length,
-      };
+        users: userId,
+        recipes: recipeId,
+        recipeGroups: group._id,
+        recipeGroupMembers: await ctx.db.insert("recipeGroupMembers", { groupId: group._id, recipeId }),
+        shoppingItems: await ctx.db.insert("shoppingItems", { ...listItem, recipeId }),
+        groceryItems: await ctx.db.insert("groceryItems", listItem),
+        checkedIngredients: await ctx.db.insert("checkedIngredients", { userId, recipeId, ingredientIndex: 0 }),
+        mealPlans: await ctx.db.insert("mealPlans", { ...dinner, userId, date: "2026-09-14", mealType: "dinner" }),
+        mealTemplates: await ctx.db.insert("mealTemplates", {
+          userId,
+          name: "Weeknight",
+          days: { "0": { breakfast: [], lunch: [], dinner: [dinner], snack: [] } },
+        }),
+        issueReportMembers: await ctx.db.insert("issueReportMembers", { userId }),
+        importAttempts: await ctx.db.insert("importAttempts", {
+          userId, idempotencyKey: "import-1", month: "2026-09", reservedMicros: 100,
+        }),
+      } satisfies { [Table in Exclude<TableNames, "issueReports" | "importBudgets">]: Id<Table> };
     });
-    expect(counts.alice).toEqual({
-      users: 0,
-      recipes: 0,
-      shopping: 0,
-      plans: 0,
-      groups: 0,
+
+    const aliceRows = await seedOwnedRows(aliceId);
+    const bobRows = await seedOwnedRows(bobId);
+    const budget = { month: "2026-09", reservedMicros: 200 };
+    const budgetId = await t.run((ctx) => ctx.db.insert("importBudgets", budget));
+    const before = await t.run((ctx) => Promise.all(
+      Object.values(bobRows).map((id) => ctx.db.get(id)),
+    ));
+
+    await alice.mutation(api.users.deleteAccount, {});
+
+    await t.run(async (ctx) => {
+      for (const [table, id] of Object.entries(aliceRows)) {
+        expect(await ctx.db.get(id), `Alice's ${table} row`).toBeNull();
+      }
+      for (const [index, [table, id]] of Object.entries(bobRows).entries()) {
+        expect(before[index], `Bob's seeded ${table} row`).not.toBeNull();
+        expect(await ctx.db.get(id), `Bob's ${table} row`).toEqual(before[index]);
+      }
+      expect(await ctx.db.get(budgetId)).toMatchObject(budget);
     });
-    expect(counts.bob).toEqual({
-      users: 1,
-      recipes: 1,
-      shopping: 1,
-      plans: 1,
-      groups: 1,
-    });
-    expect(counts.members).toBe(0);
   });
 
   it("deleteAccount anonymizes only the deleted user's issue reports", async () => {
