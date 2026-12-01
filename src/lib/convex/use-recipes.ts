@@ -8,6 +8,8 @@ import { useConvexReady } from "./use-ready";
 import { clearDeletedRecipeState } from "@/lib/recipe-deletion-state";
 import type { Recipe, ScrapedRecipe } from "@/types";
 
+export type RecipeUpdates = Partial<Omit<Recipe, "id" | "createdAt" | "image" | "sourceUrl">>;
+
 export function useRecipes(): Recipe[] | undefined {
   const ready = useConvexReady();
   return useQuery(api.recipes.list, ready ? {} : "skip");
@@ -39,6 +41,7 @@ async function persistImage(recipeId: string, image: string): Promise<void> {
 export function useRecipeActions() {
   const create = useMutation(api.recipes.create);
   const update = useMutation(api.recipes.update);
+  const setImage = useMutation(api.images.setRecipeImage);
   const remove = useMutation(api.recipes.remove);
   const setTags = useMutation(api.recipes.setTags);
 
@@ -64,18 +67,12 @@ export function useRecipeActions() {
         if (isPersistable(scraped.image)) void persistImage(id, scraped.image);
         return id;
       },
-      /**
-       * Patches a recipe.
-       *
-       * Callers must include `image` ONLY when the user actually changed it: the
-       * mutation treats the key's presence as a change and deletes the currently
-       * attached storage file. Never synthesize it from the recipe you are
-       * editing. `sourceUrl` is immutable and is stripped here.
-       */
-      updateRecipe: async (id: string, updates: Partial<Omit<Recipe, "id" | "createdAt">>): Promise<void> => {
-        const { sourceUrl: _ignored, ...rest } = updates;
-        await update({ id: id as Id<"recipes">, updates: rest });
-        if (updates.image !== undefined && isPersistable(updates.image)) void persistImage(id, updates.image);
+      updateRecipe: async (id: string, updates: RecipeUpdates): Promise<void> => {
+        await update({ id: id as Id<"recipes">, updates });
+      },
+      setRecipeImage: async (id: string, image: string | null): Promise<void> => {
+        const changed = await setImage({ id: id as Id<"recipes">, image });
+        if (changed && isPersistable(image)) void persistImage(id, image);
       },
       deleteRecipe: async (id: string): Promise<void> => {
         await remove({ id: id as Id<"recipes"> });
@@ -85,6 +82,6 @@ export function useRecipeActions() {
         await setTags({ id: id as Id<"recipes">, tags });
       },
     }),
-    [create, update, remove, setTags],
+    [create, update, setImage, remove, setTags],
   );
 }

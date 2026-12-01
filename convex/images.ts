@@ -4,12 +4,17 @@ import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { requireOwnedRecipe, requireUser } from "./lib/auth";
 
-/** Every recipe that currently points at this storage file. */
-async function recipesReferencing(ctx: MutationCtx, storageId: Id<"_storage">) {
+function recipeReferencingImage(ctx: MutationCtx, storageId: Id<"_storage">) {
   return ctx.db
     .query("recipes")
     .withIndex("by_imageStorageId", (q) => q.eq("imageStorageId", storageId))
-    .collect();
+    .first();
+}
+
+export async function deleteUnreferencedRecipeImage(ctx: MutationCtx, storageId?: Id<"_storage">) {
+  if (storageId && !(await recipeReferencingImage(ctx, storageId))) {
+    await ctx.storage.delete(storageId);
+  }
 }
 
 export const generateUploadUrl = mutation({
@@ -28,18 +33,27 @@ export const attach = mutation({
     // Compare inside the mutation so edits made during download/upload win.
     // The caller must supply the source it started saving, not a fresh read.
     if ((recipe.image ?? null) !== expectedImage) throw new ConvexError("Recipe image changed");
-    // Upload URLs are unguessable but not owner-bound, so a leaked storage id
-    // must not become a second reference from another account's recipe: the
-    // first delete would then break the other user's image.
-    const referencing = await recipesReferencing(ctx, storageId);
-    if (referencing.some((r) => r.userId !== user._id)) throw new ConvexError("File not found");
+    if (await recipeReferencingImage(ctx, storageId)) throw new ConvexError("File not found");
     const url = await ctx.storage.getUrl(storageId);
     if (!url) throw new ConvexError("Uploaded file not found");
-    if (recipe.imageStorageId && recipe.imageStorageId !== storageId) {
-      await ctx.storage.delete(recipe.imageStorageId);
-    }
     await ctx.db.patch(recipeId, { imageStorageId: storageId, image: url });
+    await deleteUnreferencedRecipeImage(ctx, recipe.imageStorageId);
     return url;
+  },
+});
+
+export const setRecipeImage = mutation({
+  args: { id: v.id("recipes"), image: v.union(v.string(), v.null()) },
+  handler: async (ctx, { id, image }): Promise<boolean> => {
+    const user = await requireUser(ctx);
+    const recipe = await requireOwnedRecipe(ctx, user._id, id);
+    if (image === (recipe.image ?? null) && (image !== null || !recipe.imageStorageId)) return false;
+    // Older recipes can have a source URL alongside an attached storage file.
+    if (image !== null && recipe.imageStorageId && image === (await ctx.storage.getUrl(recipe.imageStorageId))) return false;
+
+    await ctx.db.patch(id, { image: image ?? undefined, imageStorageId: undefined });
+    await deleteUnreferencedRecipeImage(ctx, recipe.imageStorageId);
+    return true;
   },
 });
 
@@ -52,8 +66,6 @@ export const discard = mutation({
   args: { storageId: v.id("_storage") },
   handler: async (ctx, { storageId }) => {
     await requireUser(ctx);
-    const referencing = await recipesReferencing(ctx, storageId);
-    if (referencing.length > 0) return;
-    await ctx.storage.delete(storageId);
+    await deleteUnreferencedRecipeImage(ctx, storageId);
   },
 });

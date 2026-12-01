@@ -8,6 +8,7 @@ import { difficulty } from "./schema";
 import { interpretationValidator } from "./lib/interpretation";
 import { validateInterpretation } from "../src/lib/recipe-interpretation";
 import type { Recipe } from "../src/types";
+import { deleteUnreferencedRecipeImage } from "./images";
 
 const nullableText = v.optional(v.union(v.string(), v.null()));
 
@@ -94,7 +95,6 @@ export const update = mutation({
     id: v.id("recipes"),
     updates: v.object({
       title: v.optional(v.string()),
-      image: v.optional(v.union(v.string(), v.null())),
       ingredients: v.optional(v.array(v.string())),
       instructions: v.optional(v.array(v.string())),
       tags: v.optional(v.array(v.string())),
@@ -131,15 +131,11 @@ export const update = mutation({
       ? (sourceChanged ? undefined : recipe.interpretation)
       : validateInterpretation(source, updates.interpretation);
     if (updates.interpretation !== undefined && !interpretation) throw new ConvexError("Recipe interpretation does not match its text");
-    if (updates.image !== undefined && recipe.imageStorageId) {
-      await ctx.storage.delete(recipe.imageStorageId);
-    }
     function normalize<T>(value: T | null | undefined): T | undefined {
       return value === null ? undefined : value;
     }
     const patch = {
       ...(updates.title !== undefined && { title: updates.title }),
-      ...(updates.image !== undefined && { image: normalize(updates.image), imageStorageId: undefined }),
       ...(updates.ingredients !== undefined && { ingredients: updates.ingredients }),
       ...(updates.instructions !== undefined && { instructions: updates.instructions }),
       ...(updates.tags !== undefined && { tags: updates.tags }),
@@ -194,8 +190,8 @@ export async function cascadeDeleteRecipe(ctx: MutationCtx, recipeId: Id<"recipe
     }
     if (changed) await ctx.db.patch(template._id, { days });
   }
-  if (recipe.imageStorageId) await ctx.storage.delete(recipe.imageStorageId);
   await ctx.db.delete(recipeId);
+  await deleteUnreferencedRecipeImage(ctx, recipe.imageStorageId);
 }
 
 export const remove = mutation({
