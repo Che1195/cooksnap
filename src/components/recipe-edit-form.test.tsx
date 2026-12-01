@@ -64,6 +64,44 @@ it("saves image removal and notes through their respective actions", async () =>
   expect(update).toHaveBeenCalledWith("r1", { notes: "Use less water." });
   expect(setImage).toHaveBeenCalledWith("r1", null);
 });
+it("preserves a background-persisted image when saving metadata edits", async () => {
+  const onSave = vi.fn();
+  const { rerender } = render(
+    <RecipeEditForm recipe={recipe} onSave={onSave} onCancel={vi.fn()} />,
+  );
+  // Background persist-image updates the live recipe prop while the edit form is open.
+  rerender(
+    <RecipeEditForm
+      recipe={{ ...recipe, image: "https://convex.cloud/storage/persisted.jpg" }}
+      onSave={onSave}
+      onCancel={vi.fn()}
+    />,
+  );
+  fireEvent.change(screen.getByLabelText("Title"), {
+    target: { value: "Jasmine rice" },
+  });
+  fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+  expect(update).toHaveBeenCalledWith("r1", { title: "Jasmine rice" });
+  expect(setImage).not.toHaveBeenCalled();
+});
+it("keeps the form open and retries image removal if setRecipeImage fails", async () => {
+  const onSave = vi.fn();
+  setImage.mockRejectedValueOnce(new Error("network")).mockResolvedValueOnce(undefined);
+  render(
+    <RecipeEditForm recipe={recipe} onSave={onSave} onCancel={vi.fn()} />,
+  );
+  fireEvent.click(screen.getByRole("button", { name: "Remove image" }));
+  fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() =>
+    expect(screen.getByText(/Unable to save this recipe/i)).toBeTruthy(),
+  );
+  expect(onSave).not.toHaveBeenCalled();
+  fireEvent.click(screen.getByRole("button", { name: "Save Changes" }));
+  await waitFor(() => expect(onSave).toHaveBeenCalledOnce());
+  expect(setImage).toHaveBeenCalledTimes(2);
+  expect(setImage).toHaveBeenLastCalledWith("r1", null);
+});
 it("locks repeated save clicks and prevents cancellation after dispatch", async () => {
   update.mockImplementation(() => new Promise(() => {}));
   render(
