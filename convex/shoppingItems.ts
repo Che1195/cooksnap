@@ -1,23 +1,17 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { MutationCtx } from "./_generated/server";
-import type { Id } from "./_generated/dataModel";
+import type { Doc, Id } from "./_generated/dataModel";
 import { requireOwnedRecipe, requireUser } from "./lib/auth";
 import type { ShoppingItem } from "../src/types";
 
 import { groupPlan } from "./mealPlans";
 import { plannedIngredient } from "./schema";
-import { plannedText, reconcilePlan } from "./lib/plannedShopping";
-import { isSimpleShoppingIngredient } from "../src/lib/ingredient-aggregator";
+import { portionTolerance, reconcilePlan, reconcileUndo, type DatedSnapshot, type PlanChanges } from "./lib/plannedShopping";
+import { checkText } from "./lib/text";
+import { isSimpleShoppingIngredient, normalizeIngredientName } from "../src/lib/ingredient-aggregator";
+import { parseIngredient } from "../src/lib/ingredient-parser";
 import { buildGeneratedItems, planShoppingMerge } from "../src/lib/shopping-merge";
-
-const MAX_TEXT = 500;
-
-function checkText(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_TEXT) throw new ConvexError(`Item text must be 1–${MAX_TEXT} characters`);
-  return trimmed;
-}
 
 export const list = query({
   args: {},
@@ -100,7 +94,9 @@ async function clearItems(ctx: MutationCtx, checkedOnly: boolean) {
   const rows = await ctx.db.query("shoppingItems").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
   const removed = checkedOnly ? rows.filter((row) => row.checked) : rows;
   for (const row of removed) await ctx.db.delete(row._id);
-  return removed.map(({ text, checked, recipeId, planned }) => ({ text, checked, recipeId, planned }));
+  return removed.map(({ _id, text, checked, recipeId, planned, undoSourceId }) => ({
+    text, checked, recipeId, planned, ...(planned ? {} : { undoSourceId: undoSourceId ?? _id }),
+  }));
 }
 
 export const clearChecked = mutation({
@@ -136,107 +132,172 @@ export const generate = mutation({
     }
     const wanted = await currentPlanItems(ctx, user._id, dates);
     const rows = await ctx.db.query("shoppingItems").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
-    const changes = reconcilePlan(rows, dates, wanted);
-    for (const id of changes.remove) await ctx.db.delete(id);
-    for (const { id, text, planned } of changes.update) await ctx.db.patch(id, { text: checkText(text), planned });
-    for (const item of changes.insert) await ctx.db.insert("shoppingItems", { ...item, text: checkText(item.text), userId: user._id, checked: false });
+    await applyPlanChanges(ctx, user._id, reconcilePlan(rows, dates, wanted));
   },
 });
 
-function servingKey(recipeId: Id<"recipes">, ingredient: string, serving: string) {
-  return JSON.stringify([recipeId, ingredient, serving]);
+async function applyPlanChanges(ctx: MutationCtx, userId: Id<"users">, changes: PlanChanges) {
+  for (const id of changes.remove) await ctx.db.delete(id);
+  for (const { id, text, planned } of changes.update) await ctx.db.patch(id, { text: checkText(text), planned });
+  for (const item of changes.insert) await ctx.db.insert("shoppingItems", { ...item, text: checkText(item.text), userId });
 }
 
-/** Restore a clear against the current saved plan and any intervening list edits. */
+type Row = Doc<"shoppingItems">;
+type Undated = Pick<Row, "recipeId" | "text" | "checked" | "undoSourceId">;
+type ClearSnapshot = Undated & Pick<Row, "planned">;
+
+function simpleSource(ingredient: string) {
+  if (!isSimpleShoppingIngredient(ingredient)) return;
+  const { name, quantity } = parseIngredient(ingredient);
+  // Keep the comparison name aligned with the dated matcher in plannedShopping.
+  const key = normalizeIngredientName(name.trim().replace(/[.,;:!?]+$/, "")
+    .replace(/[‘’]/g, "'").replace(/(\p{L})[-‐‑](?=\p{L})/gu, "$1 "));
+  if (key && (quantity === null || (Number.isFinite(quantity) && quantity > 0))) return { key, quantity };
+}
+
+type ValidatedSnapshot = { recipeId?: Id<"recipes">; dated?: DatedSnapshot; undated?: Undated };
+
+function validateSnapshot({ text: raw, planned, recipeId, checked, undoSourceId }: ClearSnapshot): ValidatedSnapshot {
+  const text = checkText(raw);
+  if (!planned) return { recipeId, undated: { recipeId, checked, text, undoSourceId } };
+
+  const { servings, portion } = planned;
+  const ingredient = checkText(planned.ingredient);
+  if (!recipeId || undoSourceId || !servings.length || (servings.length > 1 && !isSimpleShoppingIngredient(ingredient))) {
+    throw new ConvexError("Invalid planned ingredient");
+  }
+  if (servings.some((serving) => !/^\d{4}-\d{2}-\d{2}\/(breakfast|lunch|dinner|snack)\/\d+$/.test(serving))) {
+    throw new ConvexError("Invalid planned serving");
+  }
+  if (!portion) return { recipeId, dated: { recipeId, text, checked, planned: { ingredient, servings } } };
+
+  const demand = simpleSource(ingredient)?.quantity;
+  if (demand == null) throw new ConvexError("Invalid planned portion");
+  const tolerance = portionTolerance(demand);
+  if (!Number.isFinite(portion.start) || !Number.isFinite(portion.end) ||
+      portion.start >= portion.end || portion.start < -tolerance || portion.end > demand + tolerance) {
+    throw new ConvexError("Invalid planned portion");
+  }
+
+  // Snap in the source's units before the reconciler converts to live units.
+  function snap(value: number, demand: number) {
+    const fromStart = Math.abs(value);
+    const fromEnd = Math.abs(value - demand);
+    if (fromStart <= tolerance && fromStart <= fromEnd) return 0;
+    return fromEnd <= tolerance ? demand : value;
+  }
+  const start = snap(portion.start, demand);
+  const end = snap(portion.end, demand);
+  if (start >= end) return { recipeId };
+  return { recipeId, dated: { recipeId, text, checked, planned: { ingredient, servings, portion: { start, end } } } };
+}
+
+function literalKey({ recipeId, text }: Undated, checked?: boolean) {
+  return JSON.stringify([recipeId, text.trim(), checked]);
+}
+
+function countRows<T>(rows: T[], keyFor: (row: T) => string) {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const key = keyFor(row);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  return counts;
+}
+
+function consumeCount(counts: Map<string, number>, key: string) {
+  const count = counts.get(key) ?? 0;
+  if (!count) return false;
+  counts.set(key, count - 1);
+  return true;
+}
+
+async function restoreUndated(ctx: MutationCtx, userId: Id<"users">, rows: Row[], items: Undated[]) {
+  const sources = new Map<Row["_id"], Row["_id"]>();
+  for (const row of rows) {
+    sources.set(row._id, row._id);
+    if (row.undoSourceId) sources.set(row.undoSourceId, row._id);
+  }
+
+  // The caller's token is a replay key within this user's undated rows.
+  const reserved = new Set<Row["_id"]>();
+  for (const { undoSourceId, ...item } of items) {
+    if (!undoSourceId) continue;
+    const existing = sources.get(undoSourceId);
+    if (existing) {
+      reserved.add(existing);
+      continue;
+    }
+    const id = await ctx.db.insert("shoppingItems", { ...item, userId, undoSourceId });
+    sources.set(undoSourceId, id);
+    sources.set(id, id);
+  }
+
+  const counts = countRows(rows.filter((row) => !reserved.has(row._id)), (row) => literalKey(row, row.checked));
+  for (const item of items) {
+    if (!item.undoSourceId && !consumeCount(counts, literalKey(item, item.checked))) {
+      await ctx.db.insert("shoppingItems", { ...item, userId });
+    }
+  }
+}
+
+/** Restore dated purchases against the live plan and replay undated rows by source. */
 export const addBack = mutation({
-  args: { items: v.array(v.object({ text: v.string(), checked: v.boolean(), planned: v.optional(plannedIngredient), recipeId: v.optional(v.id("recipes")) })) },
+  args: { items: v.array(v.object({
+    text: v.string(),
+    checked: v.boolean(),
+    planned: v.optional(plannedIngredient),
+    recipeId: v.optional(v.id("recipes")),
+    undoSourceId: v.optional(v.id("shoppingItems")),
+  })) },
   handler: async (ctx, { items }) => {
     const user = await requireUser(ctx);
-    const dates = new Set<string>();
-    const purchased = new Set<string>();
-    const recipeIds = new Set(items.flatMap(({ recipeId }) => recipeId ? [recipeId] : []));
-    const deletedRecipes = new Set<Id<"recipes">>();
+    const validated = items.map(validateSnapshot);
+    const recipeIds = new Set(validated.flatMap(({ recipeId }) => recipeId ? [recipeId] : []));
+    const deleted = new Set<Id<"recipes">>();
     for (const id of recipeIds) {
       const recipe = await ctx.db.get(id);
-      if (!recipe) deletedRecipes.add(id);
+      if (!recipe) deleted.add(id);
       else if (recipe.userId !== user._id) throw new ConvexError("Recipe not found");
     }
-    const survivors = items.filter(({ recipeId }) => !recipeId || !deletedRecipes.has(recipeId));
-    for (const { recipeId, planned, checked } of survivors) {
-      if (!planned) continue;
-      if (!recipeId || !planned.servings.length ||
-          (planned.servings.length > 1 && !isSimpleShoppingIngredient(planned.ingredient))) {
-        throw new ConvexError("Invalid planned ingredient");
-      }
-      for (const serving of planned.servings) {
-        if (!/^\d{4}-\d{2}-\d{2}\/(breakfast|lunch|dinner|snack)\/\d+$/.test(serving)) {
-          throw new ConvexError("Invalid planned serving");
-        }
-        dates.add(serving.slice(0, 10));
-        if (checked) purchased.add(servingKey(recipeId, planned.ingredient, serving));
-      }
-    }
 
-    // Only the user's still-planned servings are eligible for restoration.
-    const live = await currentPlanItems(ctx, user._id, dates);
-    const missing = new Set(live.map(({ recipeId, text, serving }) => servingKey(recipeId, text, serving)));
-    if (missing.size) {
-      const rows = await ctx.db.query("shoppingItems").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
-      for (const { _id, planned, recipeId, checked } of rows) {
-        if (!planned || !recipeId) continue;
-        const remaining = planned.servings.filter((serving) => {
-          const key = servingKey(recipeId, planned.ingredient, serving);
-          // Move the purchased part of a newly generated row back to the checked list.
-          if (!checked && missing.has(key) && purchased.has(key)) return false;
-          missing.delete(key);
-          return true;
-        });
-        if (remaining.length === planned.servings.length) continue;
-        if (remaining.length === 0) {
-          await ctx.db.patch(_id, { checked: true });
-          for (const serving of planned.servings) missing.delete(servingKey(recipeId, planned.ingredient, serving));
-        } else {
-          const kept = { ingredient: planned.ingredient, servings: remaining };
-          await ctx.db.patch(_id, { planned: kept, text: checkText(plannedText(kept)) });
-        }
-      }
+    const survivors = validated.filter(({ recipeId }) => !recipeId || !deleted.has(recipeId));
+    const snapshots = survivors.flatMap(({ dated }) => dated ? [dated] : []);
+    const rows = await ctx.db.query("shoppingItems").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
+    if (snapshots.length) {
+      const dates = new Set(snapshots.flatMap(({ planned }) => planned.servings.map((serving) => serving.slice(0, 10))));
+      const live = await currentPlanItems(ctx, user._id, dates);
+      // Each serving keeps its checked coverage and gets an open remainder.
+      // Project each side before combining so replay keeps the same coverage.
+      await applyPlanChanges(ctx, user._id, reconcileUndo(rows, live, snapshots));
     }
-    for (const item of survivors) {
-      let planned = item.planned;
-      if (planned && item.recipeId) {
-        const { ingredient, servings } = planned;
-        const recipeId = item.recipeId;
-        const eligible = servings.filter((serving) => missing.delete(servingKey(recipeId, ingredient, serving)));
-        if (!eligible.length) continue;
-        planned = { ingredient, servings: eligible };
-      }
-      const text = checkText(planned ? plannedText(planned) : item.text);
-      await ctx.db.insert("shoppingItems", { userId: user._id, text, checked: item.checked, recipeId: item.recipeId, planned });
-    }
+    const undated = survivors.flatMap(({ undated }) => undated ? [undated] : []);
+    if (undated.length) await restoreUndated(ctx, user._id, rows.filter((row) => !row.planned), undated);
   },
 });
 
-/** Older clients send an undated snapshot when generating. Add missing lines only. */
+function presenceKey(recipeId: Id<"recipes">, text: string) {
+  const source = simpleSource(text);
+  return JSON.stringify([recipeId, source ? ["name", source.key] : ["literal", text.trim()]]);
+}
+
+/** Older Generate payloads have no dates. A dated source already represents that ingredient. */
 export const restore = mutation({
   args: { items: v.array(v.object({ text: v.string(), checked: v.boolean(), recipeId: v.optional(v.id("recipes")) })) },
   handler: async (ctx, { items }) => {
     const user = await requireUser(ctx);
-    const recipeIds = new Set(items.flatMap((item) => item.recipeId === undefined ? [] : [item.recipeId]));
+    const validated = items.map((item) => ({ ...item, text: checkText(item.text) }));
+    const recipeIds = new Set(validated.flatMap(({ recipeId }) => recipeId ? [recipeId] : []));
     for (const recipeId of recipeIds) await requireOwnedRecipe(ctx, user._id, recipeId);
     const rows = await ctx.db.query("shoppingItems").withIndex("by_user", (q) => q.eq("userId", user._id)).collect();
-    const counts = new Map<string, number>();
-    for (const row of rows) {
-      const key = JSON.stringify([row.recipeId, row.text]);
-      counts.set(key, (counts.get(key) ?? 0) + 1);
-    }
-    for (const item of items) {
-      const key = JSON.stringify([item.recipeId, checkText(item.text)]);
-      const count = counts.get(key) ?? 0;
-      if (count > 0) {
-        counts.set(key, count - 1);
-        continue;
-      }
-      await ctx.db.insert("shoppingItems", { userId: user._id, text: checkText(item.text), checked: item.checked, recipeId: item.recipeId });
+    const dated = new Set(rows.flatMap(({ recipeId, planned }) =>
+      recipeId && planned ? [presenceKey(recipeId, planned.ingredient)] : []
+    ));
+    const counts = countRows(rows.filter((row) => !row.planned), literalKey);
+    for (const item of validated) {
+      if (item.recipeId && dated.has(presenceKey(item.recipeId, item.text))) continue;
+      if (consumeCount(counts, literalKey(item))) continue;
+      await ctx.db.insert("shoppingItems", { ...item, userId: user._id });
     }
   },
 });
