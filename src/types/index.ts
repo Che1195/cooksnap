@@ -66,6 +66,8 @@ export interface MealPlan {
 export interface PlannedIngredient {
   ingredient: string;
   servings: string[];
+  /** Half-open interval per serving in source units. Omitted for the whole source. */
+  portion?: { start: number; end: number };
 }
 
 export interface ShoppingItem {

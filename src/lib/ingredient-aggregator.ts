@@ -237,14 +237,7 @@ function pluralizeUnit(unit: string, qty: number): string {
   return irregulars[unit] ?? unit + "s";
 }
 
-/**
- * Aggregate a list of raw ingredient strings, merging duplicates by summing
- * quantities and converting compatible units.
- *
- * Section headers (lines starting with "## ") pass through unchanged.
- * Items with no quantity stay separate from items with quantities.
- */
-/** Complex source lines are kept intact because the legacy parser cannot round-trip them. */
+/** Identify source lines that can be parsed without losing complex amount details. */
 export function isSimpleShoppingIngredient(text: string): boolean {
   if (!/[\d()+½⅓⅔¼¾⅛⅜⅝⅞]/.test(text)) return true;
   if (/[()+]/.test(text) || /\b(?:plus|or|to taste|as needed)\b/i.test(text))
@@ -272,6 +265,11 @@ export function isSimpleShoppingIngredient(text: string): boolean {
   );
 }
 
+/**
+ * Skip section headers and preserve complex lines verbatim. Group simple lines
+ * by normalized name and sum quantities within each compatible unit bucket.
+ * Keep one unquantified line per name alongside any quantified buckets.
+ */
 export function aggregateIngredients(ingredients: string[]): string[] {
   if (ingredients.length === 0) return [];
 
@@ -332,13 +330,7 @@ export function aggregateIngredients(ingredients: string[]): string[] {
 
     // Deduplicate unquantified entries (keep first occurrence)
     if (withoutQty.length > 0) {
-      // Only add if there are no quantified entries for this name
-      if (withQty.length === 0) {
-        result.push(withoutQty[0].original);
-      } else {
-        // Keep unquantified separate — they're different ("salt to taste" vs "1 tsp salt")
-        result.push(withoutQty[0].original);
-      }
+      result.push(withoutQty[0].original);
     }
   }
 
@@ -346,8 +338,8 @@ export function aggregateIngredients(ingredients: string[]): string[] {
 }
 
 /**
- * Merge a group of quantified entries (same normalized name) into one line.
- * Handles unit conversion within the same family.
+ * Merge quantified entries with the same normalized name into one line per
+ * compatible unit bucket, including a separate bucket for unitless counts.
  */
 function mergeQuantifiedEntries(entries: ParsedEntry[]): string[] {
   // Group by normalized unit
@@ -427,14 +419,21 @@ function sumQuantities(entries: ParsedEntry[]): number {
   return entries.reduce((sum, e) => sum + (e.quantity ?? 0), 0);
 }
 
-/** Format a single merged ingredient line. */
-function formatMergedLine(
+/** Format an ingredient amount with a normalized unit or no unit. */
+export function formatMergedLine(
   qty: number,
   displayUnit: string | null,
   name: string,
   prepNote: string | null,
 ): string {
-  const qtyStr = formatRecipeQuantity(qty);
+  const formattedQty = formatRecipeQuantity(qty);
+  // The ingredient parser accepts decimals, and a positive portion must stay visible.
+  const qtyStr =
+    qty > 0 &&
+    Number.isFinite(qty) &&
+    (formattedQty === "0" || /[eE]/.test(formattedQty))
+      ? expandDecimal(qty)
+      : formattedQty;
   const parts = [qtyStr];
   if (displayUnit) {
     parts.push(pluralizeUnit(displayUnit, qty));
@@ -442,4 +441,21 @@ function formatMergedLine(
   if (name) parts.push(name);
   const main = parts.join(" ");
   return prepNote ? `${main}, ${prepNote}` : main;
+}
+
+/** Expand the shortest round-trippable spelling of a positive finite number. */
+function expandDecimal(value: number): string {
+  const [coefficient, exponent] = String(value).split("e");
+  if (exponent === undefined) return coefficient;
+
+  const [whole, fraction = ""] = coefficient.split(".");
+  const digits = whole + fraction;
+  const decimalIndex = whole.length + Number(exponent);
+  if (decimalIndex <= 0) {
+    return `0.${"0".repeat(-decimalIndex)}${digits}`;
+  }
+  if (decimalIndex >= digits.length) {
+    return digits.padEnd(decimalIndex, "0");
+  }
+  return `${digits.slice(0, decimalIndex)}.${digits.slice(decimalIndex)}`;
 }

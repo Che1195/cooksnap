@@ -56,7 +56,7 @@ export function buildGeneratedItems<R extends string>(
 }
 
 export interface ShoppingMergePlan {
-  /** Existing items whose text changes because quantities merged. */
+  /** Existing items whose text changes after adding recipe ingredients. */
   toUpdate: Array<{ id: string; text: string }>;
   /** Genuinely new lines to append. */
   toInsert: string[];
@@ -67,20 +67,41 @@ function sameLine(a: string, b: string): boolean {
   return a.toLowerCase().trim() === b.toLowerCase().trim();
 }
 
+type MergeIngredient =
+  | { kind: "quantified"; name: string; unit: string | null }
+  | { kind: "plain"; name: string }
+  | { kind: "qualified" }
+  | { kind: "opaque" };
+
+function classifyIngredient(text: string): MergeIngredient {
+  if (!isSimpleShoppingIngredient(text)) return { kind: "opaque" };
+
+  const { quantity, unit, name, prepNote } = parseIngredient(text);
+  const normalizedName = normalizeIngredientName(name);
+  if (!normalizedName) return { kind: "opaque" };
+  if (quantity === null && unit === null) {
+    return prepNote === null
+      ? { kind: "plain", name: normalizedName }
+      : { kind: "qualified" };
+  }
+  if (quantity !== null && Number.isFinite(quantity) && quantity > 0) {
+    return { kind: "quantified", name: normalizedName, unit: normalizeUnit(unit) };
+  }
+  return { kind: "opaque" };
+}
+
+function unitsMatch(a: string | null, b: string | null): boolean {
+  return a === b || (a !== null && b !== null && canConvertUnits(a, b));
+}
+
 /**
- * Folds `ingredients` into unchecked rows with the same recipe source.
+ * Folds new ingredients into unchecked, unplanned rows with the same recipe ID.
+ * Quantities add to the first compatible row by name and unit, then fall back to
+ * upgrading the first plain row by name. Existing rows keep their boundaries.
  *
- * Existing rows are never aggregated against each other: if the list already
- * holds "1 cup rice" and "2 cups rice" as separate rows, they stay separate.
- * Only the NEW ingredients are grouped (by normalized name) and each group is
- * merged into the FIRST existing unchecked row with that name, or inserted
- * when there is none.
- *
- * Checked items are left alone entirely — the user has already bought them, so
- * a new "2 cups rice" must not silently reopen a ticked-off "1 cup rice".
- * Matching is by normalized ingredient name rather than word overlap, which
- * used to conflate distinct groceries such as "red pepper" and "red pepper
- * flakes".
+ * A quantified row already on the list or supplied in this batch satisfies a
+ * plain line with the same normalized name. Other unquantified lines deduplicate
+ * by literal text. Opaque lines keep every occurrence.
  */
 export function planShoppingMerge(
   existing: ShoppingItem[],
@@ -88,47 +109,71 @@ export function planShoppingMerge(
   recipeId?: string,
 ): ShoppingMergePlan {
   const working = existing
-    .filter((item) => !item.checked && item.recipeId === recipeId)
-    .map((item) => ({ ...item }));
+    .filter((item) => !item.checked && !item.planned && item.recipeId === recipeId)
+    .map(({ id, text }) => ({ id, text, ingredient: classifyIngredient(text) }));
   const updates = new Map<string, string>();
   const toInsert: string[] = [];
+  const mergeable: string[] = [];
 
-  for (const line of aggregateIngredients(ingredients)) {
-    if (!isSimpleShoppingIngredient(line)) {
+  // The shared aggregator keeps one unquantified line per name. Keep prep notes
+  // and opaque lines out of that deduplication for direct additions.
+  for (const line of ingredients) {
+    if (line.startsWith(SECTION_HEADER)) continue;
+    const { kind } = classifyIngredient(line);
+    if (kind === "plain" || kind === "quantified") {
+      mergeable.push(line);
+    } else if (
+      kind === "opaque" ||
+      (!working.some(({ text }) => sameLine(text, line)) &&
+        !toInsert.some((text) => sameLine(text, line)))
+    ) {
       toInsert.push(line);
-      continue;
     }
-    const incoming = parseIngredient(line);
-    const incomingUnit = normalizeUnit(incoming.unit);
-    const target = working.find((item) => {
-      if (!isSimpleShoppingIngredient(item.text)) return false;
-      const parsed = parseIngredient(item.text);
-      if (
-        normalizeIngredientName(parsed.name) !==
-        normalizeIngredientName(incoming.name)
-      )
-        return false;
-      if (parsed.quantity === null || incoming.quantity === null)
-        return (
-          parsed.quantity === null &&
-          incoming.quantity === null &&
-          sameLine(item.text, line)
-        );
-      const unit = normalizeUnit(parsed.unit);
-      return (
-        unit === incomingUnit ||
-        (unit !== null &&
-          incomingUnit !== null &&
-          canConvertUnits(unit, incomingUnit))
+  }
+
+  const incoming = aggregateIngredients(mergeable).map((text) => ({
+    text,
+    ingredient: classifyIngredient(text),
+  }));
+  const quantifiedNames = new Set<string>();
+  for (const { ingredient } of incoming) {
+    if (ingredient.kind === "quantified") quantifiedNames.add(ingredient.name);
+  }
+
+  for (const { text, ingredient } of incoming) {
+    if (ingredient.kind === "plain") {
+      const satisfied = quantifiedNames.has(ingredient.name) || working.some(
+        (row) =>
+          row.ingredient.kind === "quantified"
+            ? row.ingredient.name === ingredient.name
+            : row.ingredient.kind === "plain" && sameLine(row.text, text),
       );
-    });
-    if (!target) {
-      toInsert.push(line);
+      if (!satisfied) toInsert.push(text);
       continue;
     }
-    const [merged] = aggregateIngredients([target.text, line]);
+    if (ingredient.kind !== "quantified") {
+      toInsert.push(text);
+      continue;
+    }
+
+    const compatible = working.find(
+      (row) =>
+        row.ingredient.kind === "quantified" &&
+        row.ingredient.name === ingredient.name &&
+        unitsMatch(row.ingredient.unit, ingredient.unit),
+    );
+    const target = compatible ?? working.find(
+      (row) => row.ingredient.kind === "plain" && row.ingredient.name === ingredient.name,
+    );
+    if (!target) {
+      toInsert.push(text);
+      continue;
+    }
+
+    const merged = compatible ? aggregateIngredients([target.text, text])[0] : text;
     if (merged !== undefined && !sameLine(merged, target.text)) {
       target.text = merged;
+      target.ingredient = classifyIngredient(merged);
       updates.set(target.id, merged);
     }
   }
