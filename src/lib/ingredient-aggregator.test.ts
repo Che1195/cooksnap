@@ -9,7 +9,9 @@ import {
   canConvertUnits,
   convertQuantity,
   aggregateIngredients,
+  formatMergedLine,
 } from "./ingredient-aggregator";
+import { parseIngredient } from "./ingredient-parser";
 
 // ---------------------------------------------------------------------------
 // normalizeIngredientName
@@ -335,6 +337,18 @@ describe("unit pluralization", () => {
 });
 
 describe("source-preserving shopping amounts", () => {
+  it("skips headers and keeps an unquantified line beside quantified buckets", () => {
+    expect(
+      aggregateIngredients([
+        "## Pantry",
+        "Rice",
+        "rice",
+        "1 cup rice",
+        "100 g rice",
+      ]),
+    ).toEqual(["1 cup rice", "100 g rice", "Rice"]);
+  });
+
   it.each([
     "1-2 tbsp butter",
     "2 (14 oz) cans tomatoes",
@@ -354,6 +368,30 @@ describe("source-preserving shopping amounts", () => {
       "1 cup rice",
       "200 g rice",
     ]);
+  });
+});
+
+describe("formatMergedLine", () => {
+  it.each([1e-9, 1e-8, 1e-7, 1.234567890123456e-7, 1.234567890123456e21])(
+    "round-trips %s without scientific notation",
+    (quantity) => {
+      const line = formatMergedLine(quantity, "g", "saffron", null);
+
+      expect(line).not.toMatch(/[eE][+-]?\d/);
+      expect(parseIngredient(line)).toMatchObject({
+        quantity,
+        unit: "g",
+        name: "saffron",
+        prepNote: null,
+      });
+    },
+  );
+
+  it("preserves readable fractions, name casing and prep notes", () => {
+    expect(formatMergedLine(1.5, "cup", "Red Onion", "diced")).toBe(
+      "1 1/2 cups Red Onion, diced",
+    );
+    expect(formatMergedLine(0.5, null, "Red Onion", null)).toBe("1/2 Red Onion");
   });
 });
 
