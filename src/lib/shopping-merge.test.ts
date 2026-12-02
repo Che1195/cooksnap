@@ -140,6 +140,111 @@ describe("planShoppingMerge", () => {
     });
   });
 
+  it("upgrades the first plain row with the quantified line and its prep note", () => {
+    const existing = [
+      { id: "first", text: "Onions", checked: false },
+      { id: "second", text: "onion", checked: false },
+    ];
+    expect(planShoppingMerge(existing, ["2 onions, diced"])).toEqual({
+      toUpdate: [{ id: "first", text: "2 onions, diced" }],
+      toInsert: [],
+    });
+    expect(existing[0].text).toBe("Onions");
+  });
+
+  it("satisfies a plain line with an existing quantified row", () => {
+    const existing = [{ id: "milk", text: "2 cups milk", checked: false }];
+    expect(planShoppingMerge(existing, ["Milk"])).toEqual({
+      toUpdate: [],
+      toInsert: [],
+    });
+  });
+
+  it.each([
+    { ingredients: ["Milk", "2 cups milk"] },
+    { ingredients: ["2 cups milk", "Milk"] },
+  ])("deduplicates plain and quantified inputs in $ingredients", ({ ingredients }) => {
+    expect(planShoppingMerge([], ingredients)).toEqual({
+      toUpdate: [],
+      toInsert: ["2 cups milk"],
+    });
+    expect(planShoppingMerge([{ id: "milk", text: "Milk", checked: false }], ingredients)).toEqual({
+      toUpdate: [{ id: "milk", text: "2 cups milk" }],
+      toInsert: [],
+    });
+  });
+
+  it("prefers a compatible amount over a plain row and converts units", () => {
+    const existing = [
+      { id: "plain", text: "Rice", checked: false },
+      { id: "grams", text: "100 g rice", checked: false },
+      { id: "cups", text: "1 cup rice", checked: false },
+    ];
+    expect(planShoppingMerge(existing, ["16 tbsp rice", "Rice"])).toEqual({
+      toUpdate: [{ id: "cups", text: "2 cups rice" }],
+      toInsert: [],
+    });
+  });
+
+  it("uses the upgraded row for later matching and keeps incompatible amounts", () => {
+    const existing = [{ id: "plain", text: "Rice", checked: false }];
+    expect(planShoppingMerge(existing, ["1 cup rice", "1 lb rice", "Rice"])).toEqual({
+      toUpdate: [{ id: "plain", text: "1 cup rice" }],
+      toInsert: ["1 lb rice"],
+    });
+    expect(planShoppingMerge([
+      { id: "cups", text: "1 cup rice", checked: false },
+    ], ["1 lb rice"])).toEqual({
+      toUpdate: [],
+      toInsert: ["1 lb rice"],
+    });
+  });
+
+  it.each<ShoppingItem>([
+    { id: "checked", text: "Milk", checked: true, recipeId: "r1" },
+    { id: "manual", text: "Milk", checked: false },
+    { id: "other", text: "Milk", checked: false, recipeId: "r2" },
+    {
+      id: "planned",
+      text: "Milk",
+      checked: false,
+      recipeId: "r1",
+      planned: { ingredient: "Milk", servings: ["2026-09-14/dinner/0"] },
+    },
+  ])("inserts the amount when the only placeholder is $id", (item) => {
+    expect(planShoppingMerge([item], ["2 cups milk"], "r1")).toEqual({
+      toUpdate: [],
+      toInsert: ["2 cups milk"],
+    });
+  });
+
+  it("keeps meaningful unquantified qualifiers separate in either list", () => {
+    const qualified = ["milk, for serving", "salt to taste"];
+    const quantified = ["2 cups milk", "1 tsp salt"];
+    const rows = (lines: string[]) => lines.map((text, index) => ({
+      id: `s${index}`, text, checked: false,
+    }));
+    expect(planShoppingMerge(rows(qualified), quantified)).toEqual({
+      toUpdate: [],
+      toInsert: quantified,
+    });
+    expect(planShoppingMerge(rows(quantified), qualified)).toEqual({
+      toUpdate: [],
+      toInsert: qualified,
+    });
+    expect(planShoppingMerge([], ["Milk", ...qualified, ...quantified])).toEqual({
+      toUpdate: [],
+      toInsert: ["milk, for serving", "2 cups milk", "salt to taste", "1 tsp salt"],
+    });
+  });
+
+  it("preserves zero quantities and amounts with no ingredient name", () => {
+    expect(planShoppingMerge([], ["0 cups milk", "1", "2 cups milk"])).toEqual({
+      toUpdate: [],
+      toInsert: ["0 cups milk", "1", "2 cups milk"],
+    });
+  });
+
   it("skips section headers", () => {
     expect(planShoppingMerge([], ["## For the sauce", "1 egg"])).toEqual({
       toUpdate: [],
