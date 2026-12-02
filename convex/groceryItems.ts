@@ -2,14 +2,8 @@ import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { requireUser } from "./lib/auth";
+import { checkText } from "./lib/text";
 import type { GroceryItem } from "../src/types";
-
-const MAX_TEXT = 500;
-function checkText(text: string): string {
-  const trimmed = text.trim();
-  if (trimmed.length === 0 || trimmed.length > MAX_TEXT) throw new ConvexError(`Item text must be 1–${MAX_TEXT} characters`);
-  return trimmed;
-}
 
 export const list = query({
   args: {},

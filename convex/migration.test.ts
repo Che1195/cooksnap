@@ -1,5 +1,9 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { FunctionArgs } from "convex/server";
 import { api, internal } from "./_generated/api";
+import type { Id } from "./_generated/dataModel";
+import type { MutationCtx } from "./_generated/server";
+import { cleanupRecipeImage, upsertRecipe } from "./migration";
 import { ALICE, BOB, makeTest } from "./test.setup";
 
 describe("migration upserts", () => {
@@ -168,6 +172,27 @@ describe("migration upserts", () => {
     expect(await alice.query(api.checkedIngredients.list, {})).toEqual({ [recipeId]: [1] });
   });
 
+  it("counts only valid text inserted by each internal list import", async () => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: ALICE.email });
+
+    const prefix = "a".repeat(499);
+    const args = {
+      userLegacyId: "sb-1",
+      items: [{ text: " \t", checked: false }, { text: ` ${prefix}😀 `, checked: true }],
+    };
+    for (const mutation of [internal.migration.upsertShoppingItems, internal.migration.upsertGroceryItems]) {
+      expect(await t.mutation(mutation, args)).toBe(1);
+      expect(await t.mutation(mutation, args)).toBe(0);
+    }
+    for (const table of ["shoppingItems", "groceryItems"] as const) {
+      expect(await t.run((ctx) => ctx.db.query(table).collect())).toEqual([
+        expect.objectContaining({ text: prefix, checked: true }),
+      ]);
+    }
+  });
+
   it("upserts an issue report by legacyId and leaves an unlinked reporter anonymous", async () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
@@ -230,14 +255,18 @@ describe("migration action", () => {
     issue_reports: [{ id: "ir-1", reporter_id: "sb-1", reporter_email: "alice@example.com", title: "Bug", description: "It broke", severity: "high", status: "open", created_at: "2026-02-25T00:00:00Z" }],
   };
 
-  function mockSupabase(rows = tables) {
+  function mockSupabase(rows = tables, users = [{ id: "sb-1", email: ALICE.email }]) {
     vi.stubEnv("SUPABASE_URL", base);
     vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "test-key");
     const imageFetch = vi.fn(() => new Response("image"));
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
       if (url.href === image) return imageFetch();
-      if (url.pathname === "/auth/v1/admin/users") return Response.json({ users: [{ id: "sb-1", email: "alice@example.com" }] });
+      if (url.pathname === "/auth/v1/admin/users") {
+        const perPage = Number(url.searchParams.get("per_page"));
+        const start = (Number(url.searchParams.get("page") ?? 1) - 1) * perPage;
+        return Response.json({ users: users.slice(start, start + perPage) });
+      }
       const table = url.pathname.replace("/rest/v1/", "");
       if (!(table in rows)) throw new Error(`Unexpected table ${table}`);
       const offset = Number(new Headers(init?.headers).get("Range")?.split("-")[0] ?? 0);
@@ -251,6 +280,94 @@ describe("migration action", () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
+    vi.restoreAllMocks();
+  });
+
+  it.each([
+    [undefined, "secret", ["SUPABASE_URL"]],
+    [base, undefined, ["SUPABASE_SERVICE_ROLE_KEY"]],
+    [undefined, undefined, ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]],
+    [" \t ", " \n ", ["SUPABASE_URL", "SUPABASE_SERVICE_ROLE_KEY"]],
+  ] as const)("validates configuration before fetches", async (url, key, missing) => {
+    const t = makeTest();
+    const { fetchMock } = mockSupabase();
+    vi.stubEnv("SUPABASE_URL", url);
+    vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", key);
+    for (const apply of [false, true]) {
+      await expect(t.action(internal.migration.run, { apply, skipUnmatched: false })).rejects.toMatchObject({
+        name: "MigrationConfigurationError",
+        message: `Missing migration configuration: ${missing.join(", ")}`,
+      });
+    }
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("detects conflicting email claims across auth pages before any dry-run writes", async () => {
+    const t = makeTest();
+    const userId = await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    const fillers = Array.from({ length: 999 }, (_, i) => ({ id: `unlinked-${i}`, email: `unlinked-${i}@example.com` }));
+    mockSupabase(tables, [{ id: "sb-1", email: ALICE.email }, ...fillers, { id: "sb-2", email: ALICE.email.toUpperCase() }]);
+
+    const conflict = "User alice@example.com is already linked to legacy id sb-1";
+    await expect(t.action(internal.migration.run, { apply: false, skipUnmatched: true })).rejects.toThrow(conflict);
+    expect((await t.run((ctx) => ctx.db.get(userId)))?.legacyId).toBeUndefined();
+    await expect(t.action(internal.migration.run, { apply: true, skipUnmatched: true })).rejects.toThrow(conflict);
+    expect((await t.run((ctx) => ctx.db.get(userId)))?.legacyId).toBe("sb-1");
+  });
+
+  it("resolves a legacy user before a conflicting email link in both modes", async () => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    await t.withIdentity(BOB).mutation(api.users.ensure, {});
+    await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: ALICE.email });
+    await t.mutation(internal.migration.upsertUser, { legacyId: "sb-2", email: BOB.email });
+    mockSupabase(tables, [{ id: "sb-1", email: BOB.email }]);
+    for (const apply of [false, true]) {
+      const result = await t.action(internal.migration.run, { apply, skipUnmatched: false });
+      expect(result.users).toEqual({ read: 1, linked: 1, unmatched: [] });
+      expect(result.mealPlans).toEqual({ read: 1, written: 1, skipped: 0 });
+    }
+  });
+
+  it("previews same-run and stored meal-plan duplicates using user, date, slot and recipe", async () => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    await t.withIdentity(BOB).mutation(api.users.ensure, {});
+    const plan = tables.meal_plans[0];
+    const ignored = Array.from({ length: 999 }, (_, i) => ({ ...plan, id: `invalid-${i}`, meal_type: "invalid" }));
+    mockSupabase({
+      ...tables,
+      recipes: [recipe, { ...recipe, id: "r-2", image: null }],
+      meal_plans: [
+        plan, ...ignored,
+        { ...plan, id: "duplicate", position: 2, is_leftover: true },
+        { ...plan, id: "other-user", user_id: "sb-2" },
+        { ...plan, id: "other-slot", meal_type: "lunch" },
+        { ...plan, id: "other-date", date: "2026-03-03" },
+        { ...plan, id: "other-recipe", recipe_id: "r-2" },
+      ],
+    }, [{ id: "sb-1", email: ALICE.email }, { id: "sb-2", email: BOB.email }]);
+    const before = { read: 1005, written: 5, skipped: 1 };
+    const after = { read: 1005, written: 0, skipped: 6 };
+    for (const counts of [before, after]) {
+      for (const apply of [false, true]) {
+        const result = await t.action(internal.migration.run, { apply, skipUnmatched: false });
+        expect(result.mealPlans).toEqual(counts);
+      }
+    }
+    const plans = await t.run((ctx) => ctx.db.query("mealPlans").collect());
+    expect(plans).toHaveLength(5);
+    expect(plans.every((row) => row.position === 0 && !row.isLeftover)).toBe(true);
+  });
+
+  it("reports missing meal-plan recipes in both modes", async () => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    mockSupabase({ ...tables, meal_plans: [{ ...tables.meal_plans[0], recipe_id: "missing" }] });
+    for (const apply of [false, true]) {
+      await expect(t.action(internal.migration.run, { apply, skipUnmatched: false }))
+        .rejects.toThrow("No migrated recipe for legacy id missing");
+    }
   });
 
   it("run dedupes a stray empty default group", async () => {
@@ -279,6 +396,7 @@ describe("migration action", () => {
     imageFetch.mockReturnValueOnce(new Response(null, { status: 503 }));
     const first = await t.action(internal.migration.run, { apply: true, skipUnmatched: false });
     expect(first.images).toEqual({ copied: 0, failed: ["r-1: 503"] });
+    expect(first.templates).toEqual({ read: 1, written: 1, droppedEntries: 0 });
     const existing = await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-1" });
     expect(existing?.imageStorageId).toBeUndefined();
     const preview = await t.action(internal.migration.run, { apply: false, skipUnmatched: false });
@@ -302,14 +420,129 @@ describe("migration action", () => {
     expect(await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-1" })).toEqual(stored);
   });
 
+  it.each([false, true])("preserves the upsert error after image cleanup (cleanup fails: %s)", async (cleanupFails) => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    const { imageFetch } = mockSupabase({ ...tables, recipes: [recipe, { ...recipe, id: "r-2" }] });
+    // convex-test invokes the registered functions through these runtime handlers.
+    const recipeMutation = upsertRecipe as typeof upsertRecipe & {
+      _handler: (ctx: MutationCtx, args: FunctionArgs<typeof internal.migration.upsertRecipe>) => Promise<Id<"recipes">>;
+    };
+    const cleanupMutation = cleanupRecipeImage as typeof cleanupRecipeImage & {
+      _handler: (ctx: MutationCtx, args: FunctionArgs<typeof internal.migration.cleanupRecipeImage>) => Promise<void>;
+    };
+    const persistRecipe = recipeMutation._handler;
+    const upsertError = new Error("Forced recipe upsert failure");
+    vi.spyOn(recipeMutation, "_handler").mockImplementation(async (ctx, args) => {
+      if (args.legacyId === "r-1") return persistRecipe(ctx, args);
+      expect(args.imageStorageId).toBeDefined();
+      expect(await ctx.db.system.get(args.imageStorageId!)).not.toBeNull();
+      throw upsertError;
+    });
+    const cleanupError = new Error("Forced image cleanup failure");
+    const logError = vi.spyOn(console, "error").mockImplementation(() => {});
+    if (cleanupFails) vi.spyOn(cleanupMutation, "_handler").mockRejectedValueOnce(cleanupError);
+
+    await expect(t.action(internal.migration.run, { apply: true, skipUnmatched: false })).rejects.toThrow(upsertError.message);
+    expect(imageFetch).toHaveBeenCalledTimes(2);
+    const existing = await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-1" });
+    expect(existing?.imageStorageId).toBeDefined();
+    expect(await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-2" })).toBeNull();
+    // Also cover an uncertain upsert result where the recipe already references the file.
+    await t.mutation(internal.migration.cleanupRecipeImage, { storageId: existing!.imageStorageId! });
+    const storage = await t.run((ctx) => ctx.db.system.query("_storage").collect());
+    expect(storage).toContainEqual(expect.objectContaining({ _id: existing?.imageStorageId }));
+    expect(storage).toHaveLength(cleanupFails ? 2 : 1);
+    if (cleanupFails) expect(logError).toHaveBeenCalledWith("Migration recipe image cleanup failed", "r-2", cleanupError);
+    else expect(logError).not.toHaveBeenCalled();
+  });
+
+  it.each([false, true])("normalizes mixed templates and counts each missing reference (partial: %s)", async (partial) => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    const legacyUuid = "ea3cfe1c-b123-4555-9c20-56c5b1ee404e";
+    const priorLegacyId = "stored-only";
+    const oldRecipe = { legacyId: priorLegacyId, userLegacyId: "sb-1", title: "Already imported", sourceUrl: "", isFavorite: false, ingredients: [], instructions: [], tags: [], createdAt: "" };
+    let storedOnly;
+    if (partial) {
+      await t.mutation(internal.migration.upsertUser, { legacyId: "sb-1", email: ALICE.email });
+      storedOnly = await t.mutation(internal.migration.upsertRecipe, oldRecipe);
+    }
+    mockSupabase({
+      ...tables,
+      recipes: [recipe, { ...recipe, id: legacyUuid, image: null }],
+      meal_templates: [
+        { ...tables.meal_templates[0], template: {
+          "0": {
+            breakfast: legacyUuid, leftovers: { breakfast: true, dinner: true },
+            lunch: "unmapped-string",
+            dinner: [
+              { recipeId: "r-1", isLeftover: false, position: 7 }, { recipeId: legacyUuid },
+              { recipeId: "missing" }, { recipeId: "missing", position: 2 }, { recipeId: priorLegacyId },
+              null, false, "r-1", {}, { recipeId: "" }, { recipeId: " " }, { recipeId: 1 },
+            ],
+            snack: null, extra: "ignored",
+          },
+          "1": null,
+          "2": "primitive",
+          "3": { breakfast: "", lunch: [], snack: " " },
+        } },
+        { ...tables.meal_templates[0], id: "empty-after-drop", template: { "6": { dinner: "missing" } } },
+      ],
+    });
+    const expected = { read: 2, written: 2, droppedEntries: partial ? 4 : 5 };
+    for (const apply of [false, true]) {
+      expect((await t.action(internal.migration.run, { apply, skipUnmatched: false })).templates).toEqual(expected);
+    }
+    const getRecipeId = async (legacyId: string) => (await t.query(internal.migration.findRecipeByLegacyId, { legacyId }))?.id;
+    const [modernId, legacyId] = await Promise.all([getRecipeId("r-1"), getRecipeId(legacyUuid)]);
+    const empty = { breakfast: [], lunch: [], dinner: [], snack: [] };
+    expect(await t.run((ctx) => ctx.db.query("mealTemplates").collect())).toEqual([
+      expect.objectContaining({ days: {
+        "0": {
+          ...empty,
+          breakfast: [{ recipeId: legacyId, isLeftover: true, position: 0 }],
+          dinner: [
+            { recipeId: modernId, isLeftover: false, position: 7 },
+            { recipeId: legacyId, isLeftover: false, position: 0 },
+            ...(storedOnly ? [{ recipeId: storedOnly, isLeftover: false, position: 0 }] : []),
+          ],
+        },
+        "1": empty, "2": empty, "3": empty,
+      } }),
+      expect.objectContaining({ days: { "6": empty } }),
+    ]);
+  });
+
+  it.each([false, true])("logs only completed 25-recipe batches (apply: %s)", async (apply) => {
+    const t = makeTest();
+    await t.withIdentity(ALICE).mutation(api.users.ensure, {});
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const mode = apply ? "apply" : "dry run";
+    const lines = [25, 50].map((count) => `Migration ${mode}: ${count} recipes processed`);
+    for (const count of [24, 25, 50]) {
+      log.mockClear();
+      mockSupabase({
+        ...tables,
+        recipes: [
+          { ...recipe, id: "unlinked", user_id: "sb-2" },
+          ...Array.from({ length: count }, (_, i) => ({ ...recipe, id: `r-${i + 1}`, image: null })),
+        ],
+      }, [{ id: "sb-1", email: ALICE.email }, { id: "sb-2", email: BOB.email }]);
+      const summary = await t.action(internal.migration.run, { apply, skipUnmatched: true });
+      expect(summary.recipes).toEqual({ read: count + 1, written: count });
+      expect(log.mock.calls).toEqual(lines.slice(0, Math.floor(count / 25)).map((line) => [line]));
+    }
+  });
+
   it("imports lists, checked ingredients, issue reports and the profile display name", async () => {
     const t = makeTest();
     const alice = t.withIdentity(ALICE);
     const userId = await alice.mutation(api.users.ensure, {});
     mockSupabase();
     const summary = await t.action(internal.migration.run, { apply: true, skipUnmatched: false });
-    expect(summary.shoppingItems).toEqual({ read: 1, written: 1 });
-    expect(summary.groceryItems).toEqual({ read: 1, written: 1 });
+    expect(summary.shoppingItems).toEqual({ read: 1, written: 1, skippedBlank: 0, truncated: 0 });
+    expect(summary.groceryItems).toEqual({ read: 1, written: 1, skippedBlank: 0, truncated: 0 });
     expect(summary.checkedIngredients).toEqual({ read: 1, written: 1 });
     expect(summary.issueReports).toEqual({ read: 1, written: 1 });
 
@@ -324,12 +557,44 @@ describe("migration action", () => {
 
     // Rerun: the per-user imports are skipped and the report is upserted.
     const second = await t.action(internal.migration.run, { apply: true, skipUnmatched: false });
-    expect(second.shoppingItems).toEqual({ read: 1, written: 0 });
-    expect(second.groceryItems).toEqual({ read: 1, written: 0 });
+    expect(second.shoppingItems).toEqual({ read: 1, written: 0, skippedBlank: 0, truncated: 0 });
+    expect(second.groceryItems).toEqual({ read: 1, written: 0, skippedBlank: 0, truncated: 0 });
     expect(second.checkedIngredients).toEqual({ read: 1, written: 0 });
     expect(await alice.query(api.shoppingItems.list, {})).toHaveLength(1);
     expect(await alice.query(api.groceryItems.list, {})).toHaveLength(1);
     expect(await t.run((ctx) => ctx.db.query("issueReports").collect())).toHaveLength(1);
+  });
+
+  it("sanitizes both lists and counts eligible corrections again on rerun", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+    const full = "a".repeat(500);
+    const beforePair = "b".repeat(499);
+    const beforeSpace = "c".repeat(499);
+    const rows = [
+      { text: " \t", checked: true },
+      { text: 123 }, { text: null }, {},
+      { text: ` ${full} `, checked: true, recipe_id: "r-1" },
+      { text: `${full}d`, recipe_id: "gone" },
+      { text: `${beforePair}😀`, checked: true },
+      { text: `${beforeSpace} d` },
+      { text: null, user_id: "unlinked" },
+    ].map((row, i) => ({ id: `item-${i}`, user_id: "sb-1", ...row }));
+    mockSupabase({ ...tables, shopping_items: rows, grocery_items: rows });
+    for (const [apply, written] of [[false, 4], [true, 4], [true, 0], [false, 4]] as const) {
+      const result = await t.action(internal.migration.run, { apply, skipUnmatched: false });
+      const counts = { read: 9, written, skippedBlank: 4, truncated: 3 };
+      expect(result.shoppingItems).toEqual(counts);
+      expect(result.groceryItems).toEqual(counts);
+    }
+    const recipeId = (await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-1" }))?.id;
+    expect((await alice.query(api.shoppingItems.list, {})).map((item) => [item.text, item.checked, item.recipeId])).toEqual([
+      [full, true, recipeId], [full, false, undefined], [beforePair, true, undefined], [beforeSpace, false, undefined],
+    ]);
+    expect((await alice.query(api.groceryItems.list, {})).map((item) => [item.text, item.checked])).toEqual([
+      [full, true], [full, false], [beforePair, true], [beforeSpace, false],
+    ]);
   });
 
   it("counts eligible images in dry run without writing or fetching images", async () => {
@@ -374,8 +639,8 @@ describe("migration action", () => {
     expect(summary.recipes.read).toBe(1000);
     const requests = fetchMock.mock.calls.map(([input, init]) => ({ url: new URL(String(input)), range: new Headers(init?.headers).get("Range") }));
     const orders: Record<string, string> = {
-      recipes: "created_at,id", recipe_ingredients: "sort_order,id", recipe_instructions: "sort_order,id", recipe_tags: "id,id",
-      recipe_groups: "sort_order,id", recipe_group_members: "id,id", meal_plans: "date,id", meal_templates: "created_at,id", issue_report_members: "user_id",
+      recipes: "created_at,id", recipe_ingredients: "sort_order,id", recipe_instructions: "sort_order,id", recipe_tags: "id",
+      recipe_groups: "sort_order,id", recipe_group_members: "id", meal_plans: "date,id", meal_templates: "created_at,id", issue_report_members: "user_id",
       profiles: "id", shopping_items: "id", grocery_items: "created_at,id", checked_ingredients: "id", issue_reports: "created_at,id",
     };
     for (const [table, order] of Object.entries(orders)) {
