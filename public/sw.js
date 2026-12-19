@@ -4,18 +4,31 @@
  *
  *   /_next/static, /icons, manifest  → cache-first (hashed/immutable assets)
  *   /_next/image                     → stale-while-revalidate
- *   navigations (HTML)               → network-first, cached page fallback
- *   /api, /auth, cross-origin        → untouched (never cached)
+ *   navigations (HTML)               → network-first, same-URL cached fallback
+ *   /api, /auth, /__clerk, /login,
+ *   /signup, cross-origin            → untouched (never cached)
  *
  * Data offline is handled in the app layer: per-user read-only snapshots of
  * recipes and shopping lists are persisted in localStorage, and edits stay
- * disabled while offline or disconnected.
+ * disabled while offline or disconnected. Page and image caches are cleared
+ * on sign-out and account deletion via CLEAR_USER_CACHES.
  */
 
-const STATIC_CACHE = "cooksnap-static-v1";
-const PAGE_CACHE = "cooksnap-pages-v1";
-const IMAGE_CACHE = "cooksnap-images-v1";
+const CACHE_VERSION = "v2";
+const STATIC_CACHE = `cooksnap-static-${CACHE_VERSION}`;
+const PAGE_CACHE = `cooksnap-pages-${CACHE_VERSION}`;
+const IMAGE_CACHE = `cooksnap-images-${CACHE_VERSION}`;
 const ACTIVE_CACHES = [STATIC_CACHE, PAGE_CACHE, IMAGE_CACHE];
+
+const AUTH_PATHS = ["/login", "/signup", "/auth/", "/__clerk/"];
+
+function isAuthPath(pathname) {
+  return AUTH_PATHS.some((prefix) =>
+    prefix.endsWith("/")
+      ? pathname.startsWith(prefix)
+      : pathname === prefix || pathname.startsWith(`${prefix}/`),
+  );
+}
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -28,11 +41,19 @@ self.addEventListener("activate", (event) => {
       await Promise.all(
         names
           .filter((name) => !ACTIVE_CACHES.includes(name))
-          .map((name) => caches.delete(name))
+          .map((name) => caches.delete(name)),
       );
       await self.clients.claim();
-    })()
+    })(),
   );
+});
+
+self.addEventListener("message", (event) => {
+  if (event.data && event.data.type === "CLEAR_USER_CACHES") {
+    event.waitUntil(
+      Promise.all([caches.delete(PAGE_CACHE), caches.delete(IMAGE_CACHE)]),
+    );
+  }
 });
 
 async function cacheFirst(request, cacheName) {
@@ -40,7 +61,9 @@ async function cacheFirst(request, cacheName) {
   const cached = await cache.match(request);
   if (cached) return cached;
   const response = await fetch(request);
-  if (response.ok) cache.put(request, response.clone());
+  if (response.ok && response.status === 200 && !response.redirected) {
+    cache.put(request, response.clone());
+  }
   return response;
 }
 
@@ -49,29 +72,52 @@ async function staleWhileRevalidate(request, cacheName) {
   const cached = await cache.match(request);
   const refresh = fetch(request)
     .then((response) => {
-      if (response.ok) cache.put(request, response.clone());
+      if (response.ok && response.status === 200 && !response.redirected) {
+        cache.put(request, response.clone());
+      }
       return response;
     })
     .catch(() => undefined);
   return cached || (await refresh) || Response.error();
 }
 
+function isCacheableNavigationResponse(request, response) {
+  if (!response.ok || response.status !== 200 || response.redirected) {
+    return false;
+  }
+  if (response.type && response.type !== "basic" && response.type !== "default") {
+    return false;
+  }
+  const reqUrl = new URL(request.url);
+  if (isAuthPath(reqUrl.pathname)) return false;
+  if (response.url) {
+    try {
+      const resUrl = new URL(response.url);
+      if (resUrl.origin !== reqUrl.origin || resUrl.pathname !== reqUrl.pathname) {
+        return false;
+      }
+      if (isAuthPath(resUrl.pathname)) return false;
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
 async function networkFirst(request, cacheName) {
   const cache = await caches.open(cacheName);
   try {
     const response = await fetch(request);
-    if (response.ok) cache.put(request, response.clone());
+    if (isCacheableNavigationResponse(request, response)) {
+      cache.put(request, response.clone());
+    }
     return response;
   } catch {
     const cached = await cache.match(request);
     if (cached) return cached;
-    // Last resort: any cached page beats a white screen; the app shell
-    // renders the persisted store data client-side.
-    const anyPage = await cache.match("/shopping-list");
-    if (anyPage) return anyPage;
     return new Response(
       "<!doctype html><title>Offline</title><h1>Offline</h1><p>CookSnap needs a connection for this page.</p>",
-      { status: 503, headers: { "Content-Type": "text/html" } }
+      { status: 503, headers: { "Content-Type": "text/html" } },
     );
   }
 }
@@ -83,7 +129,7 @@ self.addEventListener("fetch", (event) => {
   const url = new URL(request.url);
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith("/api/")) return;
-  if (url.pathname.startsWith("/auth/")) return;
+  if (isAuthPath(url.pathname)) return;
 
   if (
     url.pathname.startsWith("/_next/static/") ||

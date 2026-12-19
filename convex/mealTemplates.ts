@@ -3,6 +3,12 @@ import { mutation, query } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
 import { requireOwnedRecipe, requireUser } from "./lib/auth";
 import { isoFromCreation } from "./lib/shape";
+import {
+  assertCalendarDate,
+  assertMaxLength,
+  assertWeekdayKey,
+  MAX_TEMPLATE_NAME,
+} from "./lib/validation";
 import { mealPlanDay } from "./schema";
 import { assignInternal } from "./mealPlans";
 import type { MealPlanDay, MealTemplate } from "../src/types";
@@ -27,14 +33,26 @@ export const save = mutation({
   args: { name: v.string(), days: v.record(v.string(), mealPlanDay) },
   handler: async (ctx, { name, days }): Promise<Id<"mealTemplates">> => {
     const user = await requireUser(ctx);
-    if (name.trim().length === 0) throw new ConvexError("Template name is required");
+    const trimmed = name.trim();
+    if (trimmed.length === 0) throw new ConvexError("Template name is required");
+    assertMaxLength(trimmed, MAX_TEMPLATE_NAME, "Template name");
+    for (const [key, day] of Object.entries(days)) {
+      assertWeekdayKey(key);
+      for (const slot of SLOTS) {
+        for (const entry of day[slot]) {
+          if (!Number.isInteger(entry.position) || entry.position < 0) {
+            throw new ConvexError("Invalid meal position");
+          }
+        }
+      }
+    }
     const recipeIds = new Set(Object.values(days).flatMap((day) => SLOTS.flatMap((slot) => day[slot].map((entry) => entry.recipeId))));
     for (const value of recipeIds) {
       const recipeId = ctx.db.normalizeId("recipes", value);
       if (!recipeId) throw new ConvexError("Recipe not found");
       await requireOwnedRecipe(ctx, user._id, recipeId);
     }
-    return ctx.db.insert("mealTemplates", { userId: user._id, name: name.trim(), days });
+    return ctx.db.insert("mealTemplates", { userId: user._id, name: trimmed, days });
   },
 });
 
@@ -42,6 +60,8 @@ export const apply = mutation({
   args: { templateId: v.id("mealTemplates"), weekDates: v.array(v.string()) },
   handler: async (ctx, { templateId, weekDates }) => {
     const user = await requireUser(ctx);
+    if (weekDates.length > 7) throw new ConvexError("Select up to seven meal-plan dates");
+    for (const date of weekDates) assertCalendarDate(date);
     const template = await ctx.db.get(templateId);
     if (!template || template.userId !== user._id) throw new ConvexError("Template not found");
     for (const [index, day] of Object.entries(template.days)) {

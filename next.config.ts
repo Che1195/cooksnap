@@ -1,5 +1,32 @@
 import type { NextConfig } from "next";
 
+const remotePatterns: NonNullable<NextConfig["images"]>["remotePatterns"] = [
+  {
+    protocol: "https",
+    hostname: "**.convex.cloud",
+  },
+  {
+    protocol: "https",
+    hostname: "**.convex.site",
+  },
+];
+
+const configuredConvexUrl = process.env.NEXT_PUBLIC_CONVEX_URL;
+if (configuredConvexUrl) {
+  try {
+    const parsed = new URL(configuredConvexUrl);
+    if (
+      parsed.protocol === "https:" &&
+      !parsed.hostname.endsWith(".convex.cloud") &&
+      !parsed.hostname.endsWith(".convex.site")
+    ) {
+      remotePatterns.push({ protocol: "https", hostname: parsed.hostname });
+    }
+  } catch {
+    // Ignore malformed NEXT_PUBLIC_CONVEX_URL
+  }
+}
+
 const nextConfig: NextConfig = {
   poweredByHeader: false,
   outputFileTracingIncludes: {
@@ -8,14 +35,9 @@ const nextConfig: NextConfig = {
     "/api/scrape": ["./node_modules/playwright-core/**/*"],
   },
   images: {
-    // Wildcard hostname: recipe scraping pulls images from arbitrary external
-    // sites, so we cannot restrict to a fixed allowlist.
-    remotePatterns: [
-      {
-        protocol: "https",
-        hostname: "**",
-      },
-    ],
+    // Restrict /_next/image to Convex storage hosts so the optimizer cannot be
+    // abused as an open proxy. Unpersisted external URLs render with plain <img>.
+    remotePatterns,
     minimumCacheTTL: 60,
   },
   async headers() {

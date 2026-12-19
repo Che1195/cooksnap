@@ -36,7 +36,7 @@ Browser tests need a running app, Clerk dev keys in `.env.local`, `COOKSNAP_E2E_
 
 ## Offline
 
-In production, the service worker (`public/sw.js`) caches the app shell and pages. When Convex is disconnected, the recipe, shopping, and grocery lists can show the signed-in user's last saved snapshot from `localStorage`. These lists are read-only until Convex reconnects, including their checkboxes.
+In production, the service worker (`public/sw.js`) caches static assets and same-URL non-auth pages, and clears page/image caches on sign-out or account deletion. When Convex is disconnected, the recipe list, recipe detail, cooking view, shopping list, and grocery list fall back to the signed-in user's last saved snapshot from `localStorage`. Convex-backed writes stay disabled until Convex reconnects.
 
 ## Environment
 

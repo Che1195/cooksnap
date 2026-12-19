@@ -63,6 +63,7 @@ export function GroupPicker({
       {onCreateGroup && (
         <div className="flex gap-2 pt-1">
           <Input
+            aria-label="New group name"
             placeholder="New group..."
             value={newGroupName}
             onChange={(e) => setNewGroupName(e.target.value)}

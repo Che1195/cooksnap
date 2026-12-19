@@ -30,3 +30,36 @@ it("rejects deleted, foreign, and malformed recipe references in saved templates
   }
   expect(await alice.query(api.mealTemplates.list, {})).toEqual([]);
 });
+
+it("rejects invalid weekday keys, negative/fractional positions, oversized names, and invalid apply dates (CS-18)", async () => {
+  const t = makeTest();
+  const alice = t.withIdentity(ALICE);
+  await alice.mutation(api.users.ensure, {});
+  const empty = { breakfast: [], lunch: [], dinner: [], snack: [] };
+  const r1 = await alice.mutation(api.recipes.create, {
+    title: "Rice", ingredients: ["rice"], instructions: ["Cook"], sourceUrl: "", tags: [],
+  });
+
+  await expect(
+    alice.mutation(api.mealTemplates.save, { name: "x".repeat(121), days: { "0": empty } }),
+  ).rejects.toThrow("Template name must be at most 120 characters");
+
+  await expect(
+    alice.mutation(api.mealTemplates.save, { name: "Bad key", days: { monday: empty } }),
+  ).rejects.toThrow("Template day keys must be 0 through 6");
+
+  await expect(
+    alice.mutation(api.mealTemplates.save, {
+      name: "Bad pos",
+      days: { "0": { ...empty, dinner: [{ recipeId: r1, isLeftover: false, position: -1.5 }] } },
+    }),
+  ).rejects.toThrow("Invalid meal position");
+
+  const validId = await alice.mutation(api.mealTemplates.save, {
+    name: "Valid",
+    days: { "0": { ...empty, dinner: [{ recipeId: r1, isLeftover: false, position: 0 }] } },
+  });
+  await expect(
+    alice.mutation(api.mealTemplates.apply, { templateId: validId, weekDates: ["not-a-date"] }),
+  ).rejects.toThrow("Date must be a valid YYYY-MM-DD date");
+});

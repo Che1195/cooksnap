@@ -125,13 +125,38 @@ function mergeGroupHeaders(
   return result;
 }
 
-// _url is kept for API stability; no extraction strategy currently needs it.
+/**
+ * Resolve a scraped image URL against the page URL and accept only http(s).
+ * Drops relative links when no valid base URL exists, as well as non-http(s)
+ * schemes (such as javascript: or data:).
+ */
+export function resolveRecipeImageUrl(
+  raw: string | null | undefined,
+  pageUrl: string,
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const resolved = /^https?:\/\//i.test(trimmed)
+      ? new URL(trimmed)
+      : new URL(trimmed, pageUrl);
+    if (resolved.protocol !== "http:" && resolved.protocol !== "https:") {
+      return null;
+    }
+    return resolved.href;
+  } catch {
+    return null;
+  }
+}
+
 export type ExtractionMethod = "jsonld" | "microdata" | "opengraph" | "dom";
-export function scrapeRecipe(html: string, _url: string, onMethod?: (method: ExtractionMethod) => void): ScrapedRecipe | null {
+export function scrapeRecipe(html: string, url: string, onMethod?: (method: ExtractionMethod) => void): ScrapedRecipe | null {
   const $ = cheerio.load(html);
 
   /** Fill in missing metadata from HTML for any strategy's result. */
   const fillMetadata = (result: ScrapedRecipe): ScrapedRecipe => {
+    result.image = resolveRecipeImageUrl(result.image, url);
     if (!result.servings) result.servings = extractServingsFromHtml($);
     if (!result.author) result.author = extractAuthorFromHtml($);
     const { prepTime, cookTime, totalTime } = extractTimesFromHtml($);

@@ -79,6 +79,7 @@ export function TagPicker({
       {/* Custom tag input */}
       <div className="flex gap-2">
         <Input
+          aria-label="Custom tag"
           placeholder="Custom tag..."
           value={custom}
           onChange={(e) => setCustom(e.target.value)}

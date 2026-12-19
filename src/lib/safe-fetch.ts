@@ -1,15 +1,7 @@
 // ---------------------------------------------------------------------------
-// SSRF-safe fetching — shared by every server route that fetches a
-// user-supplied URL (recipe scraping, image persistence).
-//
-// Controls: DNS pre-resolution against an IP blocklist, manual redirect
-// handling with per-hop re-validation, standard-ports-only, and streamed
-// body reads with a hard byte cap.
+// Shared SSRF error types, IPv4/IPv6 blocklist helpers, and bounded response
+// body readers used by recipe scraping and image persistence.
 // ---------------------------------------------------------------------------
-
-import dns from "node:dns/promises";
-
-const MAX_REDIRECTS = 5;
 
 /** Regex patterns matching private / reserved IPv4 ranges. */
 const BLOCKED_IPV4_PATTERNS = [
@@ -52,8 +44,8 @@ export function isBlockedIP(ip: string): boolean {
     if (pattern.test(normalized)) return true;
   }
 
-  // IPv6 loopback
-  if (normalized === "::1" || ip === "::1") return true;
+  // IPv6 loopback / unspecified
+  if (normalized === "::1" || ip === "::1" || normalized === "::" || ip === "::") return true;
 
   // IPv6 private ranges: fc00::/7 (unique local) and fe80::/10 (link-local)
   if (
@@ -65,97 +57,6 @@ export function isBlockedIP(ip: string): boolean {
   }
 
   return false;
-}
-
-/**
- * Resolve a hostname via DNS and validate that none of the resolved IPs
- * fall in a blocked range. Throws a user-facing message on failure.
- */
-export async function resolveAndValidateHost(hostname: string): Promise<void> {
-  // Collect all resolved addresses (IPv4 + IPv6).
-  const addresses: string[] = [];
-
-  try {
-    const ipv4 = await dns.resolve4(hostname);
-    addresses.push(...ipv4);
-  } catch {
-    // No A records — not necessarily an error, could be IPv6-only.
-  }
-
-  try {
-    const ipv6 = await dns.resolve6(hostname);
-    addresses.push(...ipv6);
-  } catch {
-    // No AAAA records.
-  }
-
-  if (addresses.length === 0) {
-    throw new SSRFError("Could not resolve hostname.");
-  }
-
-  for (const ip of addresses) {
-    if (isBlockedIP(ip)) {
-      throw new SSRFError(
-        "Invalid URL. Requests to private addresses are not allowed."
-      );
-    }
-  }
-}
-
-/**
- * Fetch a URL with manual redirect handling. Each redirect target is
- * re-validated through DNS resolution + IP blocklist before following.
- */
-export async function safeFetch(
-  initialUrl: URL,
-  signal: AbortSignal,
-  accept = "text/html,application/xhtml+xml"
-): Promise<Response> {
-  let currentUrl = initialUrl;
-
-  for (let i = 0; i <= MAX_REDIRECTS; i++) {
-    await resolveAndValidateHost(currentUrl.hostname);
-
-    const response = await fetch(currentUrl.toString(), {
-      headers: {
-        "User-Agent":
-          "Mozilla/5.0 (compatible; CookSnap/1.0; +https://cooksnap.app)",
-        Accept: accept,
-      },
-      redirect: "manual",
-      signal,
-    });
-
-    // Not a redirect — return the final response.
-    if (
-      response.status < 300 ||
-      response.status >= 400 ||
-      !response.headers.get("location")
-    ) {
-      return response;
-    }
-
-    // Parse the redirect target.
-    const location = response.headers.get("location")!;
-    let nextUrl: URL;
-    try {
-      nextUrl = new URL(location, currentUrl);
-    } catch {
-      throw new SSRFError("Redirect contained an invalid URL.");
-    }
-
-    if (!["http:", "https:"].includes(nextUrl.protocol)) {
-      throw new SSRFError("Redirect to a non-HTTP protocol is not allowed.");
-    }
-
-    if (nextUrl.port && !["80", "443", ""].includes(nextUrl.port)) {
-      throw new SSRFError("Only standard HTTP ports (80, 443) are allowed.");
-    }
-
-    currentUrl = nextUrl;
-  }
-
-  throw new SSRFError("Too many redirects.");
 }
 
 /**

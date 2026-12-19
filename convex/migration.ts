@@ -246,6 +246,10 @@ export const upsertGroupMember = internalMutation({
     const group = await ctx.db.query("recipeGroups").withIndex("by_legacyId", (q) => q.eq("legacyId", groupLegacyId)).unique();
     if (!group) throw new Error(`No migrated group for legacy id ${groupLegacyId}`);
     const recipeId = await recipeByLegacy(ctx, recipeLegacyId);
+    const recipe = await ctx.db.get(recipeId);
+    if (!recipe || recipe.userId !== group.userId) {
+      throw new Error(`Recipe ${recipeLegacyId} does not belong to group owner for ${groupLegacyId}`);
+    }
     const rows = await ctx.db.query("recipeGroupMembers").withIndex("by_group", (q) => q.eq("groupId", group._id)).collect();
     if (rows.some((r) => r.recipeId === recipeId)) return;
     await ctx.db.insert("recipeGroupMembers", { groupId: group._id, recipeId });

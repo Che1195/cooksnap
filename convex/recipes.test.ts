@@ -152,9 +152,9 @@ describe("recipes", () => {
       const alice = t.withIdentity(ALICE);
       await alice.mutation(api.users.ensure, {});
       const id = await alice.mutation(api.recipes.create, scraped);
-      const oldId = await t.run((ctx) => ctx.storage.store(new Blob(["x"])));
-      const serverProof = await signServerProof("image:register", ALICE.subject, oldId, secret);
-      await alice.mutation(api.images.registerUpload, { storageId: oldId, serverProof });
+      const oldId = await t.run((ctx) => ctx.storage.store(new Blob(["x"], { type: "image/jpeg" })));
+      const serverProof = await signServerProof("image:register", ALICE.subject, `${oldId}:image/jpeg`, secret);
+      await alice.mutation(api.images.registerUpload, { storageId: oldId, contentType: "image/jpeg", serverProof });
       const attached = await alice.mutation(api.images.attach, { recipeId: id, storageId: oldId, expectedImage: scraped.image });
 
       await expect(alice.mutation(api.recipes.update, {
@@ -277,5 +277,43 @@ describe("recipe deletion derived data", () => {
     });
     await alice.mutation(api.mealTemplates.apply, { templateId, weekDates: ["2026-09-21"] });
     expect((await alice.query(api.mealPlans.forRange, { startDate: "2026-09-21", endDate: "2026-09-21" }))["2026-09-21"].dinner.map((entry) => entry.recipeId)).toEqual([otherId]);
+  });
+
+  it("enforces field length and collection caps on create, update, and setTags (CS-18)", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+
+    await expect(
+      alice.mutation(api.recipes.create, { ...scraped, title: "x".repeat(301) }),
+    ).rejects.toThrow("Title must be at most 300 characters");
+    await expect(
+      alice.mutation(api.recipes.create, { ...scraped, tags: Array.from({ length: 51 }, (_, i) => `t${i}`) }),
+    ).rejects.toThrow("Tags must have at most 50 items");
+    await expect(
+      alice.mutation(api.recipes.create, { ...scraped, ingredients: ["x".repeat(2001)] }),
+    ).rejects.toThrow("Ingredients entries must be at most 2000 characters");
+
+    const id = await alice.mutation(api.recipes.create, {
+      ...scraped,
+      tags: ["weeknight"],
+      rating: 5,
+      difficulty: "Easy",
+      notes: "Great hot or cold.",
+      isFavorite: true,
+    });
+    expect(await alice.query(api.recipes.get, { id })).toMatchObject({
+      tags: ["weeknight"],
+      rating: 5,
+      difficulty: "Easy",
+      notes: "Great hot or cold.",
+      isFavorite: true,
+    });
+    await expect(
+      alice.mutation(api.recipes.setTags, { id, tags: ["x".repeat(61)] }),
+    ).rejects.toThrow("Tags must be 1–60 characters");
+    await expect(
+      alice.mutation(api.recipes.update, { id, updates: { notes: "x".repeat(10_001) } }),
+    ).rejects.toThrow("Notes must be at most 10000 characters");
   });
 });

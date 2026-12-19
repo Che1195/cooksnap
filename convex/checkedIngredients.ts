@@ -1,4 +1,4 @@
-import { v } from "convex/values";
+import { ConvexError, v } from "convex/values";
 import { mutation, query } from "./_generated/server";
 import { requireOwnedRecipe, requireUser } from "./lib/auth";
 
@@ -18,7 +18,10 @@ export const toggle = mutation({
   args: { recipeId: v.id("recipes"), index: v.number() },
   handler: async (ctx, { recipeId, index }) => {
     const user = await requireUser(ctx);
-    await requireOwnedRecipe(ctx, user._id, recipeId);
+    const recipe = await requireOwnedRecipe(ctx, user._id, recipeId);
+    if (!Number.isInteger(index) || index < 0 || index >= recipe.ingredients.length) {
+      throw new ConvexError("Invalid ingredient index");
+    }
     const rows = await ctx.db.query("checkedIngredients").withIndex("by_user_recipe", (q) => q.eq("userId", user._id).eq("recipeId", recipeId)).collect();
     const existing = rows.find((r) => r.ingredientIndex === index);
     if (existing) await ctx.db.delete(existing._id);

@@ -25,8 +25,8 @@ const eslintConfig = defineConfig([
     },
   },
   {
-    // Test files stub the Supabase client; `as any` casts on mocks are the
-    // pragmatic exception to the no-any rule.
+    // Test files stub external modules and browser globals; `as any` casts on
+    // mocks are the pragmatic exception to the no-any rule.
     files: ["**/*.test.ts", "**/*.test.tsx"],
     rules: {
       "@typescript-eslint/no-explicit-any": "off",

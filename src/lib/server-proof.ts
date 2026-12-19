@@ -10,6 +10,7 @@ const encoder = new TextEncoder();
 export type ServerProofAction =
   | "import:reserve"
   | "import:release"
+  | "image:upload-url"
   | "image:register"
   | "account:complete-deletion";
 

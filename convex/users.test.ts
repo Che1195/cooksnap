@@ -153,6 +153,9 @@ describe("users", () => {
           userId,
           storageId: pendingBlobId,
         }),
+        imageUploadAttempts: await ctx.db.insert("imageUploadAttempts", {
+          userId,
+        }),
       } satisfies { [Table in Exclude<TableNames, "issueReports" | "importBudgets" | "accountDeletions">]: Id<Table> };
     });
 

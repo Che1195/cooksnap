@@ -3,8 +3,10 @@
 import { useEffect } from "react";
 import { useRecipeStore } from "@/stores/recipe-store";
 import { useRecipes } from "@/lib/convex/use-recipes";
+import { useOfflineSnapshot } from "@/lib/convex/use-offline-snapshot";
 import { FeedbackButton } from "@/components/feedback-button";
 import { CookingView } from "@/components/cooking-view";
+import { OfflineBanner } from "@/components/offline-banner";
 import { BookOpen, Loader2 } from "lucide-react";
 import Link from "next/link";
 
@@ -13,18 +15,20 @@ import Link from "next/link";
  * or an empty state prompting the user to pick a recipe.
  */
 export default function CookPage() {
-  const recipes = useRecipes();
+  const { data: recipes, offline, disconnected } = useOfflineSnapshot("recipes", useRecipes());
+  const readOnly = offline || disconnected;
+  const isLoading = !offline && recipes === undefined;
   const cookingRecipeId = useRecipeStore((s) => s.cookingRecipeId);
   const stopCooking = useRecipeStore((s) => s.stopCooking);
 
-  // Clear a stale cookingRecipeId when the referenced recipe no longer exists.
+  // Clear a stale cookingRecipeId only when live data confirms the recipe no longer exists.
   useEffect(() => {
-    if (cookingRecipeId && recipes && !recipes.some((r) => r.id === cookingRecipeId)) {
+    if (!readOnly && cookingRecipeId && recipes && !recipes.some((r) => r.id === cookingRecipeId)) {
       stopCooking();
     }
-  }, [cookingRecipeId, recipes, stopCooking]);
+  }, [readOnly, cookingRecipeId, recipes, stopCooking]);
 
-  if (recipes === undefined) {
+  if (isLoading) {
     return (
       <div className="flex flex-col items-center py-20">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -38,6 +42,11 @@ export default function CookPage() {
     return (
       <div>
         <div className="flex justify-end p-4"><FeedbackButton /></div>
+        {disconnected && (
+          <div className="px-4">
+            <OfflineBanner variant={offline ? "snapshot" : "live"} />
+          </div>
+        )}
         <div className="flex min-h-[calc(100dvh-12rem)] flex-col items-center justify-center px-6 text-center">
         <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-full bg-muted">
           <BookOpen className="h-8 w-8 text-muted-foreground" />
@@ -57,13 +66,16 @@ export default function CookPage() {
     );
   }
 
-  // Recipe set but not found (deleted) — the effect above clears the state
-  const recipe = recipes.find((r) => r.id === cookingRecipeId);
+  // Recipe set but not found (deleted or missing from offline snapshot)
+  const recipe = recipes?.find((r) => r.id === cookingRecipeId);
   if (!recipe) {
     return (
       <div className="flex flex-col items-center justify-center px-6 py-20 text-center">
+        {disconnected && <OfflineBanner variant={offline ? "snapshot" : "live"} />}
         <p className="text-sm text-muted-foreground">
-          That recipe is no longer available.
+          {offline
+            ? "This recipe is not available offline yet."
+            : "That recipe is no longer available."}
         </p>
         <Link
           href="/recipes"
@@ -75,5 +87,14 @@ export default function CookPage() {
     );
   }
 
-  return <CookingView recipe={recipe} />;
+  return (
+    <div>
+      {disconnected && (
+        <div className="px-4 pt-3">
+          <OfflineBanner variant={offline ? "snapshot" : "live"} />
+        </div>
+      )}
+      <CookingView recipe={recipe} offline={readOnly} />
+    </div>
+  );
 }

@@ -157,4 +157,19 @@ describe("mealPlans", () => {
     await expect(bob.mutation(api.mealTemplates.remove, { id })).rejects.toThrow();
     expect(await bob.query(api.mealTemplates.list, {})).toEqual([]);
   });
+
+  it("rejects malformed or non-existent calendar dates on write (CS-18)", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+    const r1 = await alice.mutation(api.recipes.create, scraped);
+    for (const badDate of ["not-a-date", "2026-02-30", "2026-13-01", "2026/09/14"]) {
+      await expect(
+        alice.mutation(api.mealPlans.assign, { date: badDate, mealType: "dinner", recipeId: r1, isLeftover: false }),
+      ).rejects.toThrow("Date must be a valid YYYY-MM-DD date");
+      await expect(
+        alice.mutation(api.mealPlans.clearDates, { dates: [badDate] }),
+      ).rejects.toThrow("Date must be a valid YYYY-MM-DD date");
+    }
+  });
 });

@@ -2,7 +2,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { NextRequest } from "next/server";
 vi.mock("@clerk/nextjs/server", () => ({ auth: vi.fn() }));
 vi.mock("convex/nextjs", () => ({ fetchMutation: vi.fn() }));
-vi.mock("@/lib/recipe-capture-fetch", () => ({ pinnedRecipeFetch: vi.fn() }));
+vi.mock("@/lib/recipe-capture-fetch", () => ({
+  pinnedRecipeFetch: vi.fn(),
+  assertPublicHostname: vi.fn(),
+}));
 vi.mock("@/lib/recipe-capture-model", async () => {
   const actual = await vi.importActual<typeof import("@/lib/recipe-capture-model")>(
     "@/lib/recipe-capture-model",
@@ -14,7 +17,8 @@ import { getFunctionName, type FunctionReference } from "convex/server";
 import { api } from "@convex/_generated/api";
 import { auth } from "@clerk/nextjs/server";
 import { fetchMutation } from "convex/nextjs";
-import { pinnedRecipeFetch } from "@/lib/recipe-capture-fetch";
+import { assertPublicHostname, pinnedRecipeFetch } from "@/lib/recipe-capture-fetch";
+import { fetchRenderedHtml } from "@/lib/cloudflare-render";
 import { interpretCapture, CaptureError } from "@/lib/recipe-capture-model";
 import { verifyServerProof } from "@/lib/server-proof";
 import { POST, isBlockedIP } from "./route";
@@ -49,6 +53,8 @@ beforeEach(() => {
     getToken: async () => "token",
   } as unknown as Awaited<ReturnType<typeof auth>>);
   vi.mocked(fetchMutation).mockResolvedValue({ allowed: true });
+  vi.mocked(assertPublicHostname).mockResolvedValue([{ address: "93.184.216.34", family: 4 }]);
+  vi.mocked(fetchRenderedHtml).mockResolvedValue(null);
   vi.mocked(pinnedRecipeFetch).mockResolvedValue(
     new Response(html, { headers: { "content-type": "text/html" } }),
   );
@@ -267,5 +273,20 @@ describe("POST /api/scrape", () => {
     expect(response.headers.get("Retry-After")).toBe("60");
     expect(await response.json()).not.toHaveProperty("ingredients");
     expect(fetchMutation).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders JS-only pages with filler text (>=80 chars) when no recipe candidate was extracted (CS-13)", async () => {
+    const jsShellHtml =
+      "<html><body><div id='app'>Welcome to Example Recipes. Loading your personalized kitchen experience, please enable JavaScript and wait while recipes initialize on this page.</div></body></html>";
+    vi.mocked(pinnedRecipeFetch).mockResolvedValueOnce(
+      new Response(jsShellHtml, { headers: { "content-type": "text/html" } }),
+    );
+    vi.mocked(fetchRenderedHtml).mockResolvedValueOnce(html);
+
+    const response = await POST(createRequest(body));
+    expect(response.status).toBe(200);
+    expect(assertPublicHostname).toHaveBeenCalledWith("example.com", expect.any(AbortSignal));
+    expect(fetchRenderedHtml).toHaveBeenCalledWith("https://example.com/recipe", expect.any(AbortSignal));
+    expect(vi.mocked(interpretCapture).mock.calls[0][0].method).toBe("structured");
   });
 });

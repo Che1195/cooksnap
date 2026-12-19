@@ -19,10 +19,20 @@ async function uploadFor(
   t: ReturnType<typeof makeTest>,
   identity: typeof ALICE | typeof BOB,
   content: string,
+  contentType = "image/jpeg",
 ): Promise<Id<"_storage">> {
-  const storageId = await t.run((ctx) => ctx.storage.store(new Blob([content])));
-  const serverProof = await signServerProof("image:register", identity.subject, storageId, SERVER_SECRET);
-  await t.withIdentity(identity).mutation(api.images.registerUpload, { storageId, serverProof });
+  const storageId = await t.run((ctx) => ctx.storage.store(new Blob([content], { type: contentType })));
+  const serverProof = await signServerProof(
+    "image:register",
+    identity.subject,
+    `${storageId}:${contentType}`,
+    SERVER_SECRET,
+  );
+  await t.withIdentity(identity).mutation(api.images.registerUpload, {
+    storageId,
+    contentType,
+    serverProof,
+  });
   return storageId;
 }
 
@@ -69,9 +79,9 @@ describe("images", () => {
     ).rejects.toThrow("File not found");
 
     // Bob cannot steal ownership even with a server proof for Bob's subject.
-    const bobProof = await signServerProof("image:register", BOB.subject, alicePending, SERVER_SECRET);
+    const bobProof = await signServerProof("image:register", BOB.subject, `${alicePending}:image/jpeg`, SERVER_SECRET);
     await expect(
-      bob.mutation(api.images.registerUpload, { storageId: alicePending, serverProof: bobProof }),
+      bob.mutation(api.images.registerUpload, { storageId: alicePending, contentType: "image/jpeg", serverProof: bobProof }),
     ).rejects.toThrow("File not found");
 
     // Alice's pending blob survives intact and Alice can still attach it.
@@ -94,7 +104,7 @@ describe("images", () => {
     const unregistered = await t.run((ctx) => ctx.storage.store(new Blob(["unregistered"])));
 
     await expect(
-      alice.mutation(api.images.registerUpload, { storageId: unregistered, serverProof: "0".repeat(64) }),
+      alice.mutation(api.images.registerUpload, { storageId: unregistered, contentType: "image/jpeg", serverProof: "0".repeat(64) }),
     ).rejects.toThrow("Unauthorized server upload registration");
     await expect(
       alice.mutation(api.images.attach, { recipeId, storageId: unregistered, expectedImage: null }),
@@ -219,11 +229,70 @@ describe("images", () => {
     expect((await t.run((ctx) => ctx.db.get(recipeId)))?.imageStorageId).toBe(attached);
   });
 
-  it("requires a signed-in user for uploads and discards", async () => {
+  it("requires a signed-in user and server proof for upload URLs, and rejects non-image or oversized blobs", async () => {
     const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
     const storageId = await t.run((ctx) => ctx.storage.store(new Blob(["x"])));
-    await expect(t.mutation(api.images.generateUploadUrl, {})).rejects.toThrow("Unauthenticated");
+    const nonce = "nonce-1234567890abcdef";
+    const validUploadProof = await signServerProof("image:upload-url", ALICE.subject, nonce, SERVER_SECRET);
+
+    await expect(
+      t.mutation(api.images.generateUploadUrl, { nonce, serverProof: validUploadProof }),
+    ).rejects.toThrow("Unauthenticated");
     await expect(t.mutation(api.images.discard, { storageId })).rejects.toThrow("Unauthenticated");
     expect(await t.run((ctx) => ctx.storage.getUrl(storageId))).not.toBeNull();
+
+    // Direct client call without valid server proof is rejected.
+    await expect(
+      alice.mutation(api.images.generateUploadUrl, { nonce, serverProof: "0".repeat(64) }),
+    ).rejects.toThrow("Unauthorized server upload");
+
+    // Valid server proof returns an upload URL.
+    const uploadUrl = await alice.mutation(api.images.generateUploadUrl, {
+      nonce,
+      serverProof: validUploadProof,
+    });
+    expect(uploadUrl).toBeTruthy();
+
+    // Rejects non-image contentType and refuses to register it as pending.
+    const htmlId = await t.run((ctx) => ctx.storage.store(new Blob(["<html></html>"])));
+    const htmlProof = await signServerProof("image:register", ALICE.subject, `${htmlId}:text/html`, SERVER_SECRET);
+    await expect(
+      alice.mutation(api.images.registerUpload, {
+        storageId: htmlId,
+        contentType: "text/html",
+        serverProof: htmlProof,
+      }),
+    ).rejects.toThrow("Unsupported or oversized image");
+    expect(await t.run((ctx) => ctx.db.query("pendingImageUploads").collect())).toHaveLength(0);
+
+    // Rejects blobs over 5 MB and refuses to register them as pending.
+    const hugeId = await t.run((ctx) =>
+      ctx.storage.store(new Blob([new Uint8Array(5 * 1024 * 1024 + 1)])),
+    );
+    const hugeProof = await signServerProof("image:register", ALICE.subject, `${hugeId}:image/jpeg`, SERVER_SECRET);
+    await expect(
+      alice.mutation(api.images.registerUpload, {
+        storageId: hugeId,
+        contentType: "image/jpeg",
+        serverProof: hugeProof,
+      }),
+    ).rejects.toThrow("Unsupported or oversized image");
+    expect(await t.run((ctx) => ctx.db.query("pendingImageUploads").collect())).toHaveLength(0);
+  });
+
+  it("caps concurrent pending uploads per user", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+    for (let i = 0; i < 25; i++) {
+      await uploadFor(t, ALICE, `img-${i}`);
+    }
+    const nonce = "nonce-cap-check-123456";
+    const proof = await signServerProof("image:upload-url", ALICE.subject, nonce, SERVER_SECRET);
+    await expect(
+      alice.mutation(api.images.generateUploadUrl, { nonce, serverProof: proof }),
+    ).rejects.toThrow("Too many image uploads in progress");
   });
 });

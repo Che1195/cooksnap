@@ -73,6 +73,10 @@ export async function waitForImagePersistence(
   }
 }
 
+export type RecipeCreateExtras = Partial<
+  Pick<Recipe, "tags" | "rating" | "difficulty" | "isFavorite" | "notes">
+>;
+
 export function useRecipeActions() {
   const create = useMutation(api.recipes.create);
   const update = useMutation(api.recipes.update);
@@ -82,7 +86,12 @@ export function useRecipeActions() {
 
   return useMemo(
     () => ({
-      addRecipe: async (scraped: ScrapedRecipe, sourceUrl: string, importId?: string): Promise<string> => {
+      addRecipe: async (
+        scraped: ScrapedRecipe,
+        sourceUrl: string,
+        importId?: string,
+        extras?: RecipeCreateExtras,
+      ): Promise<string> => {
         const id = await create({
           title: scraped.title,
           image: scraped.image,
@@ -95,7 +104,11 @@ export function useRecipeActions() {
           servings: scraped.servings ?? null,
           author: scraped.author ?? null,
           cuisineType: scraped.cuisineType ?? null,
-          tags: [],
+          tags: extras?.tags ?? [],
+          ...(extras?.difficulty !== undefined ? { difficulty: extras.difficulty } : {}),
+          ...(extras?.rating !== undefined ? { rating: extras.rating } : {}),
+          ...(extras?.isFavorite !== undefined ? { isFavorite: extras.isFavorite } : {}),
+          ...(extras?.notes !== undefined ? { notes: extras.notes } : {}),
           ...(scraped.interpretation ? { interpretation: scraped.interpretation } : {}),
           ...(importId ? { importId } : {}),
         });

@@ -18,7 +18,7 @@
 import { useState, useMemo, useEffect, useCallback, Suspense, memo } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import Image from "next/image";
+import { RecipeImage } from "@/components/recipe-image";
 import {
   ChevronLeft,
   ChevronRight,
@@ -145,7 +145,7 @@ const EntryRow = memo(function EntryRow({
       >
         {/* Thumbnail */}
         {recipe.image && (
-          <Image
+          <RecipeImage
             src={recipe.image}
             alt={recipe.title}
             width={compact ? 24 : 32}
@@ -728,6 +728,7 @@ function MealPlanContent() {
               </DialogHeader>
               <div className="space-y-4">
                 <Input
+                  aria-label="Template name"
                   placeholder="Template name"
                   value={templateName}
                   onChange={(e) => setTemplateName(e.target.value)}

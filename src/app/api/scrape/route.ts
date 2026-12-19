@@ -8,9 +8,11 @@ import {
   SSRFError,
   PayloadTooLargeError,
   readBodyWithLimit,
-  resolveAndValidateHost,
 } from "@/lib/safe-fetch";
-import { pinnedRecipeFetch as safeFetch } from "@/lib/recipe-capture-fetch";
+import {
+  assertPublicHostname,
+  pinnedRecipeFetch as safeFetch,
+} from "@/lib/recipe-capture-fetch";
 import { selectCaptureSource } from "@/lib/recipe-capture-source";
 import { CaptureError, interpretCapture } from "@/lib/recipe-capture-model";
 import { CAPTURE_IMPORT_DEADLINE_MS, CAPTURE_RESPONSE_MARGIN_MS } from "@/lib/recipe-capture-policy";
@@ -137,24 +139,26 @@ async function capture(
     )
       throw new CaptureError("Only HTML recipe pages are supported.", 422);
     const html = await readBodyWithLimit(response, 5 * 1024 * 1024);
+    const finalUrl = response.url || url;
     stage = "source_selection";
-    let source = selectCaptureSource(html, url);
+    let source = selectCaptureSource(html, finalUrl);
     let rendered = false;
-    // Visible recipes need no renderer merely because markup is absent.
+    // Render JS-only shells that yield either minimal text, no recipe candidate
+    // at all, or a partial candidate missing ingredients or instructions.
     if (
       source.text.length < 80 ||
-      (source.candidate &&
-        (!source.candidate.ingredients.length ||
-          !source.candidate.instructions.length))
+      !source.candidate ||
+      !source.candidate.ingredients.length ||
+      !source.candidate.instructions.length
     ) {
       stage = "source_render";
-      await resolveAndValidateHost(parsed.hostname);
+      await assertPublicHostname(new URL(finalUrl).hostname, signal);
       const renderedHtml = await fetchRenderedHtml(
-        url,
+        finalUrl,
         AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
       );
       if (renderedHtml) {
-        source = selectCaptureSource(renderedHtml, url);
+        source = selectCaptureSource(renderedHtml, finalUrl);
         rendered = true;
       }
     }

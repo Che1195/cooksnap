@@ -347,7 +347,14 @@ describe("POST /api/persist-image", () => {
 
     expect(res.status).toBe(200);
     expect(body.image).toBe(imageUrl);
-    expect(fetchMutation).toHaveBeenNthCalledWith(1, api.images.generateUploadUrl, {}, { token: "tok" });
+    const [uploadUrlFn, uploadUrlArgs, uploadUrlOpts] = vi.mocked(fetchMutation).mock.calls[0] as [
+      FunctionReference<"mutation">,
+      { nonce: string; serverProof: string },
+      { token: string },
+    ];
+    expect(getFunctionName(uploadUrlFn)).toBe(getFunctionName(api.images.generateUploadUrl));
+    expect(uploadUrlOpts).toEqual({ token: "tok" });
+    expect(await verifyServerProof("image:upload-url", "user_1", uploadUrlArgs.nonce, uploadUrlArgs.serverProof, SERVER_SECRET)).toBe(true);
     expect(fetchSpy).toHaveBeenLastCalledWith(uploadUrl, {
       method: "POST",
       headers: { "Content-Type": "image/jpeg" },
@@ -355,13 +362,14 @@ describe("POST /api/persist-image", () => {
     });
     const [registerFn, registerArgs, registerOpts] = vi.mocked(fetchMutation).mock.calls[1] as [
       FunctionReference<"mutation">,
-      { storageId: string; serverProof: string },
+      { storageId: string; contentType: string; serverProof: string },
       { token: string },
     ];
     expect(getFunctionName(registerFn)).toBe(getFunctionName(api.images.registerUpload));
     expect(registerArgs.storageId).toBe("storage-1");
+    expect(registerArgs.contentType).toBe("image/jpeg");
     expect(registerOpts).toEqual({ token: "tok" });
-    expect(await verifyServerProof("image:register", "user_1", "storage-1", registerArgs.serverProof, SERVER_SECRET)).toBe(true);
+    expect(await verifyServerProof("image:register", "user_1", "storage-1:image/jpeg", registerArgs.serverProof, SERVER_SECRET)).toBe(true);
     expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.attach,
       { recipeId: "recipe-1", storageId: "storage-1", expectedImage: "https://example.com/a.jpg" }, { token: "tok" });
 
@@ -410,5 +418,22 @@ describe("POST /api/persist-image", () => {
     expect(res.status).toBe(502);
     expect(fetchMutation).toHaveBeenCalledTimes(1);
     fetchSpy.mockRestore();
+  });
+
+  it("returns 400 when Convex rejects a malformed recipeId", async () => {
+    vi.mocked(fetchQuery).mockRejectedValueOnce(
+      new Error("ArgumentValidationError: Value does not match table recipes"),
+    );
+    const res = await POST(createRequest({ recipeId: "not-a-valid-id", imageUrl: dataUri }));
+    expect(res.status).toBe(400);
+    expect(fetchMutation).not.toHaveBeenCalled();
+  });
+
+  it("returns 429 when image upload rate limit is exceeded", async () => {
+    vi.mocked(fetchMutation).mockReset().mockRejectedValueOnce(
+      new ConvexError("Too many image uploads. Please try again later."),
+    );
+    const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
+    expect(res.status).toBe(429);
   });
 });

@@ -163,6 +163,7 @@ export async function purgeUser(
   for (const ingredient of checkedIngredients)
     await ctx.db.delete(ingredient._id);
   for (const table of [
+    "imageUploadAttempts",
     "mealTemplates",
     "shoppingItems",
     "groceryItems",

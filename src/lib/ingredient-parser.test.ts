@@ -3,6 +3,7 @@ import {
   parseIngredient,
   scaleIngredient,
   formatIngredientMain,
+  splitIngredientDisplay,
   parseServings,
 } from "./ingredient-parser";
 
@@ -365,5 +366,21 @@ describe("parseServings", () => {
 
   it("returns null for non-numeric string", () => {
     expect(parseServings("a few")).toBeNull();
+  });
+});
+
+describe("splitIngredientDisplay (CS-09)", () => {
+  it.each([
+    ["1-2 cups rice", { main: "1-2 cups rice", prepNote: null }],
+    ["2-3 tablespoons olive oil", { main: "2-3 tablespoons olive oil", prepNote: null }],
+    ["0.3 cup milk", { main: "0.3 cup milk", prepNote: null }],
+    ["0.1 cup sugar", { main: "0.1 cup sugar", prepNote: null }],
+    ["1.4 lb beef", { main: "1.4 lb beef", prepNote: null }],
+    ["3 (14 oz) cans tomatoes", { main: "3 (14 oz) cans tomatoes", prepNote: null }],
+    ["1-2 cups rice, rinsed", { main: "1-2 cups rice", prepNote: "rinsed" }],
+    ["0.3 cup milk (warm)", { main: "0.3 cup milk", prepNote: "warm" }],
+    ["1 (14 oz) can tomatoes, drained", { main: "1 (14 oz) can tomatoes", prepNote: "drained" }],
+  ])("preserves stored quantities and decimals verbatim for %s", (input, expected) => {
+    expect(splitIngredientDisplay(input)).toEqual(expected);
   });
 });

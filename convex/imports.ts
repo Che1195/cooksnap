@@ -38,8 +38,9 @@ export const admit = mutation({
     const now = Date.now();
     const recent = await ctx.db
       .query("importAttempts")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .filter((q) => q.gte(q.field("_creationTime"), now - 86_400_000))
+      .withIndex("by_user", (q) =>
+        q.eq("userId", user._id).gte("_creationTime", now - 86_400_000),
+      )
       .collect();
     if (
       recent.length >= 20 ||

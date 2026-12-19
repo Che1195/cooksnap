@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react";
 import { useRouter } from "next/navigation";
-import Image from "next/image";
+import { RecipeImage } from "@/components/recipe-image";
 import { Flame, Clock, Users, Check, ShoppingCart } from "lucide-react";
 import { toast } from "sonner";
 import { FeedbackButton } from "@/components/feedback-button";
@@ -37,13 +37,14 @@ const EMPTY_ARRAY: number[] = [];
 
 interface CookingViewProps {
   recipe: Recipe;
+  offline?: boolean;
 }
 
 /**
  * Kitchen-optimized recipe view with large text, full-width step tap targets,
  * and minimal chrome. Designed for hands-free/messy-hands cooking.
  */
-export function CookingView({ recipe }: CookingViewProps) {
+export function CookingView({ recipe, offline = false }: CookingViewProps) {
   const router = useRouter();
   const ratio = useRecipeStore((s) => s.cookingRatio);
   const setCookingRatio = useRecipeStore((s) => s.setCookingRatio);
@@ -60,6 +61,7 @@ export function CookingView({ recipe }: CookingViewProps) {
 
   /** Optimistic on the hook; the toast only fires if the server rejects it. */
   const toggleChecked = (index: number) => {
+    if (offline) return;
     void toggleIngredient(recipe.id, index).catch(() =>
       toast.error("Failed to update ingredient"),
     );
@@ -127,7 +129,7 @@ export function CookingView({ recipe }: CookingViewProps) {
       {/* Recipe image */}
       {recipe.image && (
         <div className="relative aspect-[16/9] w-full bg-muted">
-          <Image
+          <RecipeImage
             src={recipe.image}
             alt={recipe.title}
             fill
@@ -175,6 +177,7 @@ export function CookingView({ recipe }: CookingViewProps) {
               variant="ghost"
               size="sm"
               className="h-7 text-xs text-muted-foreground"
+              disabled={offline}
               onClick={() => {
                 void addIngredientsToShoppingList(
                   projection.ingredients,

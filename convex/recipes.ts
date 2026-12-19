@@ -4,6 +4,21 @@ import type { Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { requireOwnedRecipe, requireUser } from "./lib/auth";
 import { toRecipe } from "./lib/shape";
+import {
+  assertImageValue,
+  assertLines,
+  assertMaxLength,
+  assertRating,
+  assertTags,
+  MAX_RECIPE_INGREDIENT_LENGTH,
+  MAX_RECIPE_INGREDIENTS,
+  MAX_RECIPE_INSTRUCTION_LENGTH,
+  MAX_RECIPE_INSTRUCTIONS,
+  MAX_RECIPE_META,
+  MAX_RECIPE_NOTES,
+  MAX_RECIPE_SOURCE_URL,
+  MAX_RECIPE_TITLE,
+} from "./lib/validation";
 import { difficulty } from "./schema";
 import { interpretationValidator } from "./lib/interpretation";
 import { validateInterpretation } from "../src/lib/recipe-interpretation";
@@ -50,6 +65,10 @@ export const create = mutation({
     servings: nullableText,
     author: nullableText,
     cuisineType: nullableText,
+    difficulty: v.optional(v.union(difficulty, v.null())),
+    rating: v.optional(v.union(v.number(), v.null())),
+    isFavorite: v.optional(v.boolean()),
+    notes: nullableText,
     tags: v.array(v.string()),
     interpretation: v.optional(interpretationValidator),
     importId: v.optional(v.string()),
@@ -57,6 +76,20 @@ export const create = mutation({
   handler: async (ctx, args): Promise<Id<"recipes">> => {
     const user = await requireUser(ctx);
     if (args.title.trim().length === 0) throw new ConvexError("Title is required");
+    assertMaxLength(args.title, MAX_RECIPE_TITLE, "Title");
+    assertMaxLength(args.sourceUrl, MAX_RECIPE_SOURCE_URL, "Source URL");
+    assertImageValue(args.image);
+    assertMaxLength(args.prepTime, MAX_RECIPE_META, "Prep time");
+    assertMaxLength(args.cookTime, MAX_RECIPE_META, "Cook time");
+    assertMaxLength(args.totalTime, MAX_RECIPE_META, "Total time");
+    assertMaxLength(args.servings, MAX_RECIPE_META, "Servings");
+    assertMaxLength(args.author, MAX_RECIPE_META, "Author");
+    assertMaxLength(args.cuisineType, MAX_RECIPE_META, "Cuisine type");
+    assertMaxLength(args.notes, MAX_RECIPE_NOTES, "Notes");
+    assertRating(args.rating);
+    assertLines(args.ingredients, MAX_RECIPE_INGREDIENTS, MAX_RECIPE_INGREDIENT_LENGTH, "Ingredients");
+    assertLines(args.instructions, MAX_RECIPE_INSTRUCTIONS, MAX_RECIPE_INSTRUCTION_LENGTH, "Instructions");
+    assertTags(args.tags);
     if (args.importId !== undefined) {
       if (!/^[a-zA-Z0-9_-]{1,128}$/.test(args.importId)) throw new ConvexError("Invalid import attempt");
       const existing = await ctx.db.query("recipes")
@@ -82,8 +115,11 @@ export const create = mutation({
       servings: args.servings ?? undefined,
       author: args.author ?? undefined,
       cuisineType: args.cuisineType ?? undefined,
+      difficulty: args.difficulty ?? undefined,
+      rating: args.rating ?? undefined,
+      notes: args.notes ?? undefined,
       tags: args.tags,
-      isFavorite: false,
+      isFavorite: args.isFavorite ?? false,
       interpretation,
       importId: args.importId,
     });
@@ -114,10 +150,19 @@ export const update = mutation({
   handler: async (ctx, { id, updates }) => {
     const user = await requireUser(ctx);
     const recipe = await requireOwnedRecipe(ctx, user._id, id);
-    if (updates.rating !== undefined && updates.rating !== null && (updates.rating < 1 || updates.rating > 5 || !Number.isInteger(updates.rating))) {
-      throw new ConvexError("Rating must be 1–5");
-    }
+    assertRating(updates.rating);
     if (updates.title !== undefined && updates.title.trim().length === 0) throw new ConvexError("Title is required");
+    assertMaxLength(updates.title, MAX_RECIPE_TITLE, "Title");
+    assertMaxLength(updates.prepTime, MAX_RECIPE_META, "Prep time");
+    assertMaxLength(updates.cookTime, MAX_RECIPE_META, "Cook time");
+    assertMaxLength(updates.totalTime, MAX_RECIPE_META, "Total time");
+    assertMaxLength(updates.servings, MAX_RECIPE_META, "Servings");
+    assertMaxLength(updates.author, MAX_RECIPE_META, "Author");
+    assertMaxLength(updates.cuisineType, MAX_RECIPE_META, "Cuisine type");
+    assertMaxLength(updates.notes, MAX_RECIPE_NOTES, "Notes");
+    assertLines(updates.ingredients, MAX_RECIPE_INGREDIENTS, MAX_RECIPE_INGREDIENT_LENGTH, "Ingredients");
+    assertLines(updates.instructions, MAX_RECIPE_INSTRUCTIONS, MAX_RECIPE_INSTRUCTION_LENGTH, "Instructions");
+    assertTags(updates.tags);
     const ingredientsChanged = updates.ingredients !== undefined && JSON.stringify(updates.ingredients) !== JSON.stringify(recipe.ingredients);
     const instructionsChanged = updates.instructions !== undefined && JSON.stringify(updates.instructions) !== JSON.stringify(recipe.instructions);
     const servingsChanged = updates.servings !== undefined && (updates.servings ?? null) !== (recipe.servings ?? null);
@@ -164,6 +209,7 @@ export const setTags = mutation({
   args: { id: v.id("recipes"), tags: v.array(v.string()) },
   handler: async (ctx, { id, tags }) => {
     const user = await requireUser(ctx);
+    assertTags(tags);
     await requireOwnedRecipe(ctx, user._id, id);
     await ctx.db.patch(id, { tags });
   },

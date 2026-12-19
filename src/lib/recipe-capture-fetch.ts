@@ -27,6 +27,39 @@ export function publicAddress(address: string) {
     !/^(?:192\.0\.0\.|192\.88\.99\.|22[4-9]\.|23\d\.)/.test(address)
   );
 }
+
+/**
+ * Resolve a hostname via DNS and verify every returned address is a public IP.
+ */
+export async function assertPublicHostname(
+  rawHostname: string,
+  signal?: AbortSignal,
+): Promise<LookupAddress[]> {
+  signal?.throwIfAborted();
+  const hostname = rawHostname.replace(/^\[|\]$/g, "");
+  const addresses = await new Promise<LookupAddress[]>((resolve, reject) => {
+    const aborted = () => reject(signal?.reason);
+    signal?.addEventListener("abort", aborted, { once: true });
+    dns
+      .lookup(hostname, { all: true })
+      .then(resolve, (error: unknown) => {
+        if (signal?.aborted) reject(signal.reason);
+        else if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) reject(error);
+        else reject(new SSRFError("Could not resolve hostname."));
+      })
+      .finally(() => signal?.removeEventListener("abort", aborted));
+  });
+  const records = Array.isArray(addresses) ? addresses : [addresses];
+  if (
+    !records.length ||
+    records.some((record) => !publicAddress(record.address))
+  )
+    throw new SSRFError(
+      "Invalid URL. Requests to private addresses are not allowed.",
+    );
+  return records;
+}
+
 export async function pinnedRecipeFetch(
   initial: URL,
   signal: AbortSignal,
@@ -44,27 +77,7 @@ export async function pinnedRecipeFetch(
       throw new SSRFError(
         "Only public HTTP URLs on standard ports are allowed.",
       );
-    const hostname = url.hostname.replace(/^\[|\]$/g, "");
-    const addresses = await new Promise<LookupAddress[]>((resolve, reject) => {
-      const aborted = () => reject(signal.reason);
-      signal.addEventListener("abort", aborted, { once: true });
-      dns
-        .lookup(hostname, { all: true })
-        .then(resolve, (error: unknown) => {
-          if (signal.aborted) reject(signal.reason);
-          else if (error instanceof Error && ["TimeoutError", "AbortError"].includes(error.name)) reject(error);
-          else reject(new SSRFError("Could not resolve hostname."));
-        })
-        .finally(() => signal.removeEventListener("abort", aborted));
-    });
-    const records = Array.isArray(addresses) ? addresses : [addresses];
-    if (
-      !records.length ||
-      records.some((record) => !publicAddress(record.address))
-    )
-      throw new SSRFError(
-        "Invalid URL. Requests to private addresses are not allowed.",
-      );
+    const records = await assertPublicHostname(url.hostname, signal);
     const address = records[0];
     const response = await new Promise<Response>((resolve, reject) => {
       const transport = url.protocol === "https:" ? https : http;
@@ -94,14 +107,14 @@ export async function pinnedRecipeFetch(
                   Array.isArray(value) ? value.join(", ") : value,
                 );
             const body = Readable.toWeb(incoming) as ReadableStream<Uint8Array>;
-            resolve(
-              new Response(
-                [204, 205, 304].includes(incoming.statusCode ?? 200)
-                  ? null
-                  : body,
-                { status: incoming.statusCode, headers },
-              ),
+            const res = new Response(
+              [204, 205, 304].includes(incoming.statusCode ?? 200)
+                ? null
+                : body,
+              { status: incoming.statusCode, headers },
             );
+            Object.defineProperty(res, "url", { value: url.toString() });
+            resolve(res);
           } catch (error) {
             // The callback runs after the Promise executor. Convert malformed
             // origin responses into rejections rather than uncaught exceptions.

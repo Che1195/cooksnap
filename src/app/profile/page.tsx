@@ -18,11 +18,15 @@ import {
   useRecipeActions,
   useRecipes,
   waitForImagePersistence,
-  type RecipeUpdates,
 } from "@/lib/convex/use-recipes";
+import {
+  useGroupActions,
+  useGroupMembers,
+  useGroups,
+} from "@/lib/convex/use-groups";
 import { FeedbackButton } from "@/components/feedback-button";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { useRecipeStore } from "@/stores/recipe-store";
+import { clearClientUserState } from "@/lib/clear-client-state";
 import {
   formatImportSummary,
   serializeRecipeExport,
@@ -75,7 +79,10 @@ export default function ProfilePage() {
   }
   const liveRecipes = useRecipes();
   const recipes = liveRecipes ?? EMPTY_RECIPES;
-  const { addRecipe, updateRecipe, setRecipeImage, updateTags } = useRecipeActions();
+  const recipeGroups = useGroups();
+  const groupMembers = useGroupMembers();
+  const { addRecipeToGroup } = useGroupActions();
+  const { addRecipe, setRecipeImage } = useRecipeActions();
   const updateDisplayName = useMutation(api.users.updateDisplayName);
 
   const [draftName, setDraftName] = useState<{ from: string; value: string }>({
@@ -127,7 +134,14 @@ export default function ProfilePage() {
 
   /** Download the full recipe collection as a JSON backup. */
   function handleExport() {
-    const all = recipes;
+    const favoritesGroup = recipeGroups?.find((g) => g.isDefault);
+    const favoriteIds = new Set(
+      favoritesGroup ? (groupMembers?.[favoritesGroup.id] ?? []) : [],
+    );
+    const all = recipes.map((recipe) => ({
+      ...recipe,
+      isFavorite: recipe.isFavorite || favoriteIds.has(recipe.id),
+    }));
     const json = serializeRecipeExport(all);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -158,15 +172,17 @@ export default function ProfilePage() {
       const existingTitles = new Set(
         existing.map((r) => r.title.toLowerCase().trim()),
       );
+      const favoritesGroup = recipeGroups?.find((g) => g.isDefault);
 
       let added = 0;
       let skipped = 0;
       const unrecoverableImages: string[] = [];
 
       for (const r of imported) {
+        const normalizedTitle = r.title.toLowerCase().trim();
         const isDuplicate =
           (r.sourceUrl && existingUrls.has(r.sourceUrl)) ||
-          existingTitles.has(r.title.toLowerCase().trim());
+          existingTitles.has(normalizedTitle);
         if (isDuplicate) {
           skipped++;
           continue;
@@ -187,22 +203,25 @@ export default function ProfilePage() {
             interpretation: r.interpretation,
           },
           r.sourceUrl,
+          undefined,
+          {
+            tags: r.tags,
+            rating: r.rating,
+            difficulty: r.difficulty,
+            isFavorite: r.isFavorite,
+            notes: r.notes,
+          },
         );
+        if (r.sourceUrl) existingUrls.add(r.sourceUrl);
+        existingTitles.add(normalizedTitle);
+
         const imagePersistence =
           r.image && isPersistableImage(r.image)
             ? waitForImagePersistence(savedId)
             : null;
 
-        const extras: RecipeUpdates = {};
-        if (r.rating != null) extras.rating = r.rating;
-        if (r.difficulty != null) extras.difficulty = r.difficulty;
-        if (r.isFavorite) extras.isFavorite = true;
-        if (r.notes != null) extras.notes = r.notes;
-        if (Object.keys(extras).length > 0) {
-          await updateRecipe(savedId, extras);
-        }
-        if (r.tags.length > 0) {
-          await updateTags(savedId, r.tags);
+        if (r.isFavorite && favoritesGroup) {
+          await addRecipeToGroup(favoritesGroup.id, savedId);
         }
         if (r.image) {
           const imageRecoverable = imagePersistence
@@ -233,9 +252,9 @@ export default function ProfilePage() {
 
   /** Sign the user out and redirect to login. */
   async function handleSignOut() {
-    // Clear client-side data before sign-out so nothing leaks between accounts
-    // (R5-5). Clerk's signOut also redirects to /login on its own.
-    useRecipeStore.getState().clear();
+    // Clear client-side data and SW caches before sign-out so nothing leaks
+    // between accounts (R5-5 / CS-14). Clerk's signOut redirects to /login.
+    clearClientUserState();
     await signOut();
   }
 
@@ -248,8 +267,8 @@ export default function ProfilePage() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || "Failed to delete account");
       }
-      // Belt-and-suspenders: clear store before sign-out (R5-5)
-      useRecipeStore.getState().clear();
+      // Belt-and-suspenders: clear store and SW caches before sign-out (R5-5 / CS-14)
+      clearClientUserState();
       // Sign out locally; Clerk's signOut redirects to /login on its own.
       await signOut();
     } catch (err) {

@@ -98,6 +98,10 @@ export default defineSchema({
     .index("by_storageId", ["storageId"])
     .index("by_user", ["userId"]),
 
+  imageUploadAttempts: defineTable({
+    userId: v.id("users"),
+  }).index("by_user", ["userId"]),
+
   accountDeletions: defineTable({
     clerkId: v.string(),
     status: v.union(v.literal("pending"), v.literal("completed")),
