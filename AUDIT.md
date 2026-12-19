@@ -1,4 +1,6 @@
-# Code Audit — CookSnap
+# Code Audit — CookSnap (Historical — Pre-Convex Supabase Architecture)
+
+> **Historical archive:** This audit covers the earlier Supabase-backed version of CookSnap. The application has since migrated to Convex + Clerk, and most file paths referenced below no longer exist.
 
 **Initial audit:** 2026-02-23
 **Re-audit:** 2026-02-23

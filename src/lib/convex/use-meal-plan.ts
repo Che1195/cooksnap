@@ -12,13 +12,6 @@ export function useMealPlan(startDate: string, endDate: string): MealPlan | unde
   return useQuery(api.mealPlans.forRange, ready ? { startDate, endDate } : "skip");
 }
 
-export function useMealsForRecipe(
-  recipeId: string,
-): Array<{ date: string; mealType: MealSlot; isLeftover: boolean }> | undefined {
-  const ready = useConvexReady();
-  return useQuery(api.mealPlans.forRecipe, ready ? { recipeId: recipeId as Id<"recipes"> } : "skip");
-}
-
 export function useMealPlanActions() {
   const assign = useMutation(api.mealPlans.assign);
   const setLeftoverFlag = useMutation(api.mealPlans.setLeftover);

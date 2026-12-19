@@ -410,3 +410,23 @@ it.each([
 ])("never adds descriptive numerals in %s", (line) => {
   expect(aggregateIngredients([line, line])).toEqual([line, line]);
 });
+
+describe("singular/plural ingredient merging (CS-20)", () => {
+  it("normalizes -ves and -ies words accurately without mangling olives, chives, cloves, or cookies", () => {
+    expect(normalizeIngredientName("olives")).toBe("olive");
+    expect(normalizeIngredientName("chives")).toBe("chive");
+    expect(normalizeIngredientName("cloves")).toBe("clove");
+    expect(normalizeIngredientName("cookies")).toBe("cookie");
+    expect(normalizeIngredientName("brownies")).toBe("brownie");
+    expect(normalizeIngredientName("bay leaves")).toBe("bay leaf");
+    expect(normalizeIngredientName("walnut halves")).toBe("walnut half");
+    expect(normalizeIngredientName("berries")).toBe("berry");
+  });
+
+  it("merges singular and plural olives, chives, cookies, and bay leaves", () => {
+    expect(aggregateIngredients(["1 olive", "2 olives"])).toEqual(["3 olive"]);
+    expect(aggregateIngredients(["1 tbsp chive", "2 tbsp chives"])).toEqual(["3 tbsp chive"]);
+    expect(aggregateIngredients(["1 cookie", "2 cookies"])).toEqual(["3 cookie"]);
+    expect(aggregateIngredients(["1 bay leaf", "2 bay leaves"])).toEqual(["3 bay leaf"]);
+  });
+});

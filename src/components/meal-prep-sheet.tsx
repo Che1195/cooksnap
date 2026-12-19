@@ -44,6 +44,24 @@ import type { MealPlan, MealSlot, Recipe } from "@/types";
 
 const EMPTY_PLAN: MealPlan = {};
 
+/** Sort `YYYY-MM-DD_slot` keys chronologically: by date, then breakfast → lunch → dinner → snack. */
+export function sortMealSlotKeys(
+  keys: Iterable<string>,
+): Array<{ key: string; date: string; slot: MealSlot }> {
+  return Array.from(keys)
+    .map((key) => {
+      const separator = key.lastIndexOf("_");
+      const date = key.slice(0, separator);
+      const slot = key.slice(separator + 1) as MealSlot;
+      return { key, date, slot };
+    })
+    .sort((a, b) => {
+      const dateCmp = a.date.localeCompare(b.date);
+      if (dateCmp !== 0) return dateCmp;
+      return SLOTS.indexOf(a.slot) - SLOTS.indexOf(b.slot);
+    });
+}
+
 /** Slot keys (`date_slot`) in `weekDates` that already hold `recipeId`. */
 function preSelectedSlots(weekDates: string[], plan: MealPlan, recipeId: string): Set<string> {
   const out = new Set<string>();
@@ -71,13 +89,14 @@ export function MealPrepSheet({
   onOpenChange,
   servings,
 }: MealPrepSheetProps) {
-  const { assignMeal } = useMealPlanActions();
+  const { assignMeal, removeMealFromSlot } = useMealPlanActions();
   const recipes = useRecipes() ?? [];
 
   const maxSlots = servings ?? parseServings(recipe.servings) ?? null;
 
   const [weekOffset, setWeekOffset] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [initialSlots, setInitialSlots] = useState<Set<string>>(new Set());
   const [popoverOpen, setPopoverOpen] = useState(false);
 
   const weekDates = useMemo(() => getWeekDates(weekOffset), [weekOffset]);
@@ -92,11 +111,14 @@ export function MealPrepSheet({
   // is the user's alone, so navigating weeks keeps what they picked.
   const [seeded, setSeeded] = useState(false);
   if (open && !seeded && livePlan !== undefined) {
+    const pre = preSelectedSlots(weekDates, livePlan, recipe.id);
     setSeeded(true);
-    setSelected(preSelectedSlots(weekDates, livePlan, recipe.id));
+    setSelected(pre);
+    setInitialSlots(new Set(pre));
   } else if (!open && seeded) {
     setSeeded(false);
     setSelected(new Set());
+    setInitialSlots(new Set());
     setWeekOffset(0);
   }
 
@@ -124,29 +146,49 @@ export function MealPrepSheet({
     });
   }, [maxSlots]);
 
-  /** Assign the recipe to all selected slots. Earliest = fresh, rest = leftover. */
-  const handleConfirm = useCallback(async () => {
-    if (selected.size === 0) return;
+  const removedKeys = useMemo(
+    () => Array.from(initialSlots).filter((key) => !selected.has(key)),
+    [initialSlots, selected],
+  );
+  const canConfirm = selected.size > 0 || removedKeys.length > 0;
 
-    // Sort selected keys chronologically so the earliest date+slot is first
-    const sorted = Array.from(selected).sort();
+  /** Sync selected slots: earliest = fresh, rest = leftover; unticked initial slots are removed. */
+  const handleConfirm = useCallback(async () => {
+    if (!canConfirm) return;
+
+    const sorted = sortMealSlotKeys(selected);
+    const toRemove = sortMealSlotKeys(removedKeys);
 
     try {
+      for (const { date, slot } of toRemove) {
+        await removeMealFromSlot(date, slot, recipe.id);
+      }
       for (let i = 0; i < sorted.length; i++) {
-        const [date, slot] = sorted[i].split("_") as [string, MealSlot];
+        const { key, date, slot } = sorted[i];
         // Skip if this slot already has this recipe (no-op)
-        if ((mealPlan[date]?.[slot] ?? []).some((e) => e.recipeId === recipe.id)) continue;
+        if (
+          initialSlots.has(key) ||
+          (mealPlan[date]?.[slot] ?? []).some((e) => e.recipeId === recipe.id)
+        ) {
+          continue;
+        }
         const isLeftover = i > 0;
         await assignMeal(date, slot, recipe.id, isLeftover);
       }
     } catch {
-      toast.error("Failed to add to meal plan");
+      toast.error("Failed to update meal plan");
       return;
     }
 
     onOpenChange(false);
-    toast.success(`Added "${recipe.title}" to ${sorted.length} slot${sorted.length > 1 ? "s" : ""}`);
-  }, [selected, mealPlan, recipe, assignMeal, onOpenChange]);
+    if (sorted.length === 0) {
+      toast.success(`Removed "${recipe.title}" from ${toRemove.length} slot${toRemove.length > 1 ? "s" : ""}`);
+    } else if (toRemove.length > 0) {
+      toast.success(`Updated "${recipe.title}" meal prep (${sorted.length} slot${sorted.length > 1 ? "s" : ""})`);
+    } else {
+      toast.success(`Added "${recipe.title}" to ${sorted.length} slot${sorted.length > 1 ? "s" : ""}`);
+    }
+  }, [canConfirm, selected, removedKeys, initialSlots, mealPlan, recipe, assignMeal, removeMealFromSlot, onOpenChange]);
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
@@ -281,10 +323,14 @@ export function MealPrepSheet({
         <div className="sticky bottom-0 border-t bg-background px-4 py-3">
           <Button
             className="w-full"
-            disabled={selected.size === 0}
+            disabled={!canConfirm}
             onClick={() => void handleConfirm()}
           >
-            Add to {selected.size}{maxSlots !== null ? `/${maxSlots}` : ""} slot{selected.size !== 1 ? "s" : ""}
+            {removedKeys.length > 0
+              ? selected.size === 0
+                ? `Remove from ${removedKeys.length} slot${removedKeys.length !== 1 ? "s" : ""}`
+                : `Save ${selected.size}${maxSlots !== null ? `/${maxSlots}` : ""} slot${selected.size !== 1 ? "s" : ""}`
+              : `Add to ${selected.size}${maxSlots !== null ? `/${maxSlots}` : ""} slot${selected.size !== 1 ? "s" : ""}`}
           </Button>
         </div>
       </SheetContent>

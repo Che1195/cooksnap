@@ -15,7 +15,7 @@ import { useOfflineSnapshot } from "@/lib/convex/use-offline-snapshot";
 import { getWeekDates, getTodayISO, cn } from "@/lib/utils";
 import { DAY_LABELS } from "@/lib/constants";
 import { toast } from "sonner";
-import { parseIngredient, formatIngredientMain } from "@/lib/ingredient-parser";
+import { splitIngredientDisplay } from "@/lib/ingredient-parser";
 import {
   categorizeIngredient,
   INGREDIENT_CATEGORIES,
@@ -323,7 +323,7 @@ export default function ShoppingListPage() {
                     </h2>
                     <div className="space-y-0">
                       {group.items.map((item) => {
-                        const parsed = parseIngredient(item.text);
+                        const display = splitIngredientDisplay(item.text);
                         return (
                           <div
                             key={item.id}
@@ -345,9 +345,9 @@ export default function ShoppingListPage() {
                                   : ""
                               }`}
                             >
-                              {formatIngredientMain(parsed)}
-                              {parsed.prepNote && (
-                                <span className="italic text-muted-foreground/70">, {parsed.prepNote}</span>
+                              {display.main}
+                              {display.prepNote && (
+                                <span className="italic text-muted-foreground/70">, {display.prepNote}</span>
                               )}
                             </label>
                           </div>
@@ -446,7 +446,7 @@ export default function ShoppingListPage() {
                     </h2>
                     <div className="space-y-0">
                       {group.items.map((item) => {
-                        const parsed = parseIngredient(item.text);
+                        const display = splitIngredientDisplay(item.text);
                         return (
                           <div
                             key={item.id}
@@ -468,9 +468,9 @@ export default function ShoppingListPage() {
                                   : ""
                               }`}
                             >
-                              {formatIngredientMain(parsed)}
-                              {parsed.prepNote && (
-                                <span className="italic text-muted-foreground/70">, {parsed.prepNote}</span>
+                              {display.main}
+                              {display.prepNote && (
+                                <span className="italic text-muted-foreground/70">, {display.prepNote}</span>
                               )}
                             </label>
                           </div>

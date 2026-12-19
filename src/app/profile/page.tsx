@@ -13,11 +13,25 @@ import { toast } from "sonner";
 import { useMutation } from "convex/react";
 import { api } from "@convex/_generated/api";
 import { useCurrentUser } from "@/lib/convex/use-user";
-import { useRecipeActions, useRecipes, type RecipeUpdates } from "@/lib/convex/use-recipes";
+import {
+  isPersistableImage,
+  useRecipeActions,
+  useRecipes,
+  waitForImagePersistence,
+} from "@/lib/convex/use-recipes";
+import {
+  useGroupActions,
+  useGroupMembers,
+  useGroups,
+} from "@/lib/convex/use-groups";
 import { FeedbackButton } from "@/components/feedback-button";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { useRecipeStore } from "@/stores/recipe-store";
-import { serializeRecipeExport, parseRecipeExport } from "@/lib/recipe-export";
+import { clearClientUserState } from "@/lib/clear-client-state";
+import {
+  formatImportSummary,
+  serializeRecipeExport,
+  parseRecipeExport,
+} from "@/lib/recipe-export";
 import type { Recipe } from "@/types";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -65,7 +79,10 @@ export default function ProfilePage() {
   }
   const liveRecipes = useRecipes();
   const recipes = liveRecipes ?? EMPTY_RECIPES;
-  const { addRecipe, updateRecipe, updateTags } = useRecipeActions();
+  const recipeGroups = useGroups();
+  const groupMembers = useGroupMembers();
+  const { addRecipeToGroup } = useGroupActions();
+  const { addRecipe, setRecipeImage } = useRecipeActions();
   const updateDisplayName = useMutation(api.users.updateDisplayName);
 
   const [draftName, setDraftName] = useState<{ from: string; value: string }>({
@@ -75,6 +92,7 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   // Export writes `recipes` to a file and import de-duplicates against it, so
@@ -116,7 +134,14 @@ export default function ProfilePage() {
 
   /** Download the full recipe collection as a JSON backup. */
   function handleExport() {
-    const all = recipes;
+    const favoritesGroup = recipeGroups?.find((g) => g.isDefault);
+    const favoriteIds = new Set(
+      favoritesGroup ? (groupMembers?.[favoritesGroup.id] ?? []) : [],
+    );
+    const all = recipes.map((recipe) => ({
+      ...recipe,
+      isFavorite: recipe.isFavorite || favoriteIds.has(recipe.id),
+    }));
     const json = serializeRecipeExport(all);
     const blob = new Blob([json], { type: "application/json" });
     const url = URL.createObjectURL(blob);
@@ -137,6 +162,7 @@ export default function ProfilePage() {
     if (!file) return;
 
     setImporting(true);
+    setImportNotice(null);
     try {
       const imported = parseRecipeExport(await file.text());
       const existing = recipes;
@@ -146,14 +172,17 @@ export default function ProfilePage() {
       const existingTitles = new Set(
         existing.map((r) => r.title.toLowerCase().trim()),
       );
+      const favoritesGroup = recipeGroups?.find((g) => g.isDefault);
 
       let added = 0;
       let skipped = 0;
+      const unrecoverableImages: string[] = [];
 
       for (const r of imported) {
+        const normalizedTitle = r.title.toLowerCase().trim();
         const isDuplicate =
           (r.sourceUrl && existingUrls.has(r.sourceUrl)) ||
-          existingTitles.has(r.title.toLowerCase().trim());
+          existingTitles.has(normalizedTitle);
         if (isDuplicate) {
           skipped++;
           continue;
@@ -174,28 +203,45 @@ export default function ProfilePage() {
             interpretation: r.interpretation,
           },
           r.sourceUrl,
+          undefined,
+          {
+            tags: r.tags,
+            rating: r.rating,
+            difficulty: r.difficulty,
+            isFavorite: r.isFavorite,
+            notes: r.notes,
+          },
         );
+        if (r.sourceUrl) existingUrls.add(r.sourceUrl);
+        existingTitles.add(normalizedTitle);
 
-        const extras: RecipeUpdates = {};
-        if (r.rating != null) extras.rating = r.rating;
-        if (r.difficulty != null) extras.difficulty = r.difficulty;
-        if (r.isFavorite) extras.isFavorite = true;
-        if (r.notes != null) extras.notes = r.notes;
-        if (Object.keys(extras).length > 0) {
-          await updateRecipe(savedId, extras);
+        const imagePersistence =
+          r.image && isPersistableImage(r.image)
+            ? waitForImagePersistence(savedId)
+            : null;
+
+        if (r.isFavorite && favoritesGroup) {
+          await addRecipeToGroup(favoritesGroup.id, savedId);
         }
-        if (r.tags.length > 0) {
-          await updateTags(savedId, r.tags);
+        if (r.image) {
+          const imageRecoverable = imagePersistence
+            ? (await imagePersistence) !== "failed"
+            : false;
+          if (!imageRecoverable) {
+            unrecoverableImages.push(r.title);
+            await setRecipeImage(savedId, null).catch(() => {});
+          }
         }
         added++;
       }
 
-      toast.success(
-        `Imported ${added} recipe${added === 1 ? "" : "s"}` +
-          (skipped
-            ? `, skipped ${skipped} duplicate${skipped === 1 ? "" : "s"}`
-            : ""),
-      );
+      const summary = formatImportSummary({ added, skipped, unrecoverableImages });
+      if (unrecoverableImages.length > 0) {
+        setImportNotice(summary);
+        toast.warning(summary);
+      } else {
+        toast.success(summary);
+      }
     } catch (err) {
       console.error("Import failed:", err instanceof Error ? err.message : err);
       toast.error(err instanceof Error ? err.message : "Import failed");
@@ -206,9 +252,9 @@ export default function ProfilePage() {
 
   /** Sign the user out and redirect to login. */
   async function handleSignOut() {
-    // Clear client-side data before sign-out so nothing leaks between accounts
-    // (R5-5). Clerk's signOut also redirects to /login on its own.
-    useRecipeStore.getState().clear();
+    // Clear client-side data and SW caches before sign-out so nothing leaks
+    // between accounts (R5-5 / CS-14). Clerk's signOut redirects to /login.
+    clearClientUserState();
     await signOut();
   }
 
@@ -221,8 +267,8 @@ export default function ProfilePage() {
         const body = await res.json().catch(() => ({}));
         throw new Error(body.error || "Failed to delete account");
       }
-      // Belt-and-suspenders: clear store before sign-out (R5-5)
-      useRecipeStore.getState().clear();
+      // Belt-and-suspenders: clear store and SW caches before sign-out (R5-5 / CS-14)
+      clearClientUserState();
       // Sign out locally; Clerk's signOut redirects to /login on its own.
       await signOut();
     } catch (err) {
@@ -400,6 +446,11 @@ export default function ProfilePage() {
           <CardTitle>Your data</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            JSON exports include recipe data with image links rather than
+            bundled image files. Importing copies reachable images and reports
+            any links that could not be recovered.
+          </p>
           <Button
             variant="outline"
             className="w-full"
@@ -422,6 +473,11 @@ export default function ProfilePage() {
             )}
             {importing ? "Importing..." : "Import recipes"}
           </Button>
+          {importNotice && (
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+              {importNotice}
+            </p>
+          )}
           <input
             ref={importInputRef}
             type="file"

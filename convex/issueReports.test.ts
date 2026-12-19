@@ -72,4 +72,40 @@ describe("issueReports", () => {
     expect(await alice.query(api.users.isIssueMember, {})).toBe(true);
     expect(await bob.query(api.users.isIssueMember, {})).toBe(false);
   });
+
+  it("caps reports per user per day and bounds member inbox reads (CS-10)", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    const bob = t.withIdentity(BOB);
+    const aliceId = await alice.mutation(api.users.ensure, {});
+    await bob.mutation(api.users.ensure, {});
+    await t.run(async (ctx) => {
+      await ctx.db.insert("issueReportMembers", { userId: aliceId });
+    });
+
+    for (let i = 0; i < 20; i++) {
+      await bob.mutation(api.issueReports.create, {
+        title: `Report ${i}`,
+        description: `Details ${i}`,
+        severity: "low",
+      });
+    }
+    await expect(
+      bob.mutation(api.issueReports.create, {
+        title: "Report 21",
+        description: "Over the daily cap",
+        severity: "low",
+      }),
+    ).rejects.toThrow("Daily feedback limit reached");
+
+    // Another user is unaffected by Bob's daily cap.
+    const aliceReport = await alice.mutation(api.issueReports.create, {
+      title: "Alice report",
+      description: "Works fine",
+      severity: "low",
+    });
+    expect(aliceReport).toBeTruthy();
+    expect(await bob.query(api.issueReports.list, {})).toHaveLength(20);
+    expect(await alice.query(api.issueReports.list, {})).toHaveLength(21);
+  });
 });

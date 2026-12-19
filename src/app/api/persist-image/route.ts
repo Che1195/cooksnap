@@ -10,14 +10,17 @@
  *   image changed during the upload, the route discards the upload and skips it.
  */
 
+import { randomUUID } from "node:crypto";
 import { promisify } from "node:util";
 import { brotliDecompress, unzip } from "node:zlib";
 import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@clerk/nextjs/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { ConvexError } from "convex/values";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { getConvexToken } from "@/lib/convex/server";
+import { getServerProofSecret, signServerProof } from "@/lib/server-proof";
 import {
   SSRFError,
   PayloadTooLargeError,
@@ -49,10 +52,24 @@ function decodeDataUri(uri: string): { bytes: Uint8Array; contentType: string } 
   }
 }
 
+function isMalformedIdError(error: unknown): boolean {
+  if (!(error instanceof Error)) return false;
+  return /ArgumentValidationError|Validator error|does not match table|Invalid id/i.test(
+    error.message,
+  );
+}
+
 export async function POST(request: NextRequest) {
   try {
-    const token = await getConvexToken();
-    if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const session = await auth();
+    const token = session.userId ? await getConvexToken(session) : null;
+    if (!session.userId || !token) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const serverSecret = getServerProofSecret();
+    if (!serverSecret) {
+      return NextResponse.json({ error: "Image storage is not configured." }, { status: 503 });
+    }
 
     let body: unknown;
     try {
@@ -62,7 +79,14 @@ export async function POST(request: NextRequest) {
     }
     const { recipeId, imageUrl } = body as { recipeId?: string; imageUrl?: string };
 
-    if (!recipeId || typeof recipeId !== "string" || !imageUrl || typeof imageUrl !== "string") {
+    if (
+      !recipeId ||
+      typeof recipeId !== "string" ||
+      recipeId.trim().length === 0 ||
+      recipeId.length > 128 ||
+      !imageUrl ||
+      typeof imageUrl !== "string"
+    ) {
       return NextResponse.json(
         { error: "recipeId and imageUrl are required." },
         { status: 400 }
@@ -71,7 +95,15 @@ export async function POST(request: NextRequest) {
 
     // Ownership first: uploading for a recipe we cannot attach to would leave
     // an orphaned blob in storage (and pull a remote image for nothing).
-    const recipe = await fetchQuery(api.recipes.get, { id: recipeId as Id<"recipes"> }, { token });
+    let recipe: Awaited<ReturnType<typeof fetchQuery<typeof api.recipes.get>>>;
+    try {
+      recipe = await fetchQuery(api.recipes.get, { id: recipeId as Id<"recipes"> }, { token });
+    } catch (queryError) {
+      if (isMalformedIdError(queryError)) {
+        return NextResponse.json({ error: "Invalid recipeId." }, { status: 400 });
+      }
+      throw queryError;
+    }
     if (!recipe) return NextResponse.json({ error: "Recipe not found" }, { status: 404 });
 
     // --- Obtain the image bytes -------------------------------------------
@@ -140,7 +172,28 @@ export async function POST(request: NextRequest) {
       }
     }
 
-    const uploadUrl = await fetchMutation(api.images.generateUploadUrl, {}, { token });
+    const uploadNonce = randomUUID();
+    const uploadUrlProof = await signServerProof(
+      "image:upload-url",
+      session.userId,
+      uploadNonce,
+      serverSecret,
+    );
+    let uploadUrl: string;
+    try {
+      uploadUrl = await fetchMutation(
+        api.images.generateUploadUrl,
+        { nonce: uploadNonce, serverProof: uploadUrlProof },
+        { token },
+      );
+    } catch (uploadUrlError) {
+      const reason =
+        uploadUrlError instanceof ConvexError ? String(uploadUrlError.data) : "";
+      if (/too many image uploads/i.test(reason)) {
+        return NextResponse.json({ error: reason }, { status: 429 });
+      }
+      throw uploadUrlError;
+    }
     const upload = await fetch(uploadUrl, {
       method: "POST",
       headers: { "Content-Type": contentType },
@@ -148,6 +201,17 @@ export async function POST(request: NextRequest) {
     });
     if (!upload.ok) return NextResponse.json({ error: "Upload failed" }, { status: 502 });
     const { storageId } = (await upload.json()) as { storageId: Id<"_storage"> };
+    const serverProof = await signServerProof(
+      "image:register",
+      session.userId,
+      `${storageId}:${contentType}`,
+      serverSecret,
+    );
+    await fetchMutation(
+      api.images.registerUpload,
+      { storageId, contentType, serverProof },
+      { token },
+    );
 
     try {
       const image = await fetchMutation(api.images.attach, { recipeId: recipeId as Id<"recipes">, storageId, expectedImage: imageUrl }, { token });

@@ -3,6 +3,7 @@ import { mutation, query } from "./_generated/server";
 import type { Doc, Id } from "./_generated/dataModel";
 import type { MutationCtx } from "./_generated/server";
 import { requireOwnedRecipe, requireUser } from "./lib/auth";
+import { assertCalendarDate } from "./lib/validation";
 import { mealType } from "./schema";
 import type { MealPlan, MealPlanDay, MealSlot } from "../src/types";
 
@@ -65,6 +66,7 @@ export const assign = mutation({
   args: { date: v.string(), mealType, recipeId: v.id("recipes"), isLeftover: v.boolean() },
   handler: async (ctx, args): Promise<boolean> => {
     const user = await requireUser(ctx);
+    assertCalendarDate(args.date);
     await requireOwnedRecipe(ctx, user._id, args.recipeId);
     return assignInternal(ctx, user._id, args);
   },
@@ -81,6 +83,7 @@ export const setLeftover = mutation({
   args: { date: v.string(), mealType, recipeId: v.id("recipes"), isLeftover: v.boolean() },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    assertCalendarDate(args.date);
     const rows = await ctx.db
       .query("mealPlans")
       .withIndex("by_user_date", (q) => q.eq("userId", user._id).eq("date", args.date))
@@ -95,6 +98,7 @@ export const remove = mutation({
   args: { date: v.string(), mealType, recipeId: v.id("recipes") },
   handler: async (ctx, args) => {
     const user = await requireUser(ctx);
+    assertCalendarDate(args.date);
     const rows = await ctx.db
       .query("mealPlans")
       .withIndex("by_user_date", (q) => q.eq("userId", user._id).eq("date", args.date))
@@ -109,7 +113,9 @@ export const clearDates = mutation({
   args: { dates: v.array(v.string()) },
   handler: async (ctx, { dates }) => {
     const user = await requireUser(ctx);
+    if (dates.length > 31) throw new ConvexError("Select at most 31 dates to clear");
     for (const date of dates) {
+      assertCalendarDate(date);
       const rows = await ctx.db
         .query("mealPlans")
         .withIndex("by_user_date", (q) => q.eq("userId", user._id).eq("date", date))

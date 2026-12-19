@@ -127,6 +127,48 @@ export const findRecipeByLegacyId = internalQuery({
   },
 });
 
+export const findRecipeImageState = internalQuery({
+  args: { legacyId: v.string() },
+  returns: v.union(
+    v.object({
+      id: v.id("recipes"),
+      imageStorageId: v.optional(v.id("_storage")),
+      image: v.optional(v.string()),
+    }),
+    v.null(),
+  ),
+  handler: async (
+    ctx,
+    { legacyId },
+  ): Promise<{ id: Id<"recipes">; imageStorageId?: Id<"_storage">; image?: string } | null> => {
+    const r = await ctx.db.query("recipes").withIndex("by_legacyId", (q) => q.eq("legacyId", legacyId)).unique();
+    return r ? { id: r._id, imageStorageId: r.imageStorageId, image: r.image } : null;
+  },
+});
+
+/**
+ * Attaches a recovered legacy storage image without overwriting any post-cutover
+ * recipe fields or undoing a user's image removal/replacement.
+ */
+export const attachMigratedImage = internalMutation({
+  args: {
+    legacyId: v.string(),
+    expectedImage: v.string(),
+    imageStorageId: v.id("_storage"),
+  },
+  handler: async (ctx, { legacyId, expectedImage, imageStorageId }): Promise<boolean> => {
+    const existing = await ctx.db
+      .query("recipes")
+      .withIndex("by_legacyId", (q) => q.eq("legacyId", legacyId))
+      .unique();
+    if (!existing || existing.imageStorageId !== undefined || existing.image !== expectedImage) {
+      return false;
+    }
+    await ctx.db.patch(existing._id, { imageStorageId });
+    return true;
+  },
+});
+
 export const cleanupRecipeImage = internalMutation({
   args: { storageId: v.id("_storage") },
   handler: async (ctx, { storageId }) => {
@@ -204,6 +246,10 @@ export const upsertGroupMember = internalMutation({
     const group = await ctx.db.query("recipeGroups").withIndex("by_legacyId", (q) => q.eq("legacyId", groupLegacyId)).unique();
     if (!group) throw new Error(`No migrated group for legacy id ${groupLegacyId}`);
     const recipeId = await recipeByLegacy(ctx, recipeLegacyId);
+    const recipe = await ctx.db.get(recipeId);
+    if (!recipe || recipe.userId !== group.userId) {
+      throw new Error(`Recipe ${recipeLegacyId} does not belong to group owner for ${groupLegacyId}`);
+    }
     const rows = await ctx.db.query("recipeGroupMembers").withIndex("by_group", (q) => q.eq("groupId", group._id)).collect();
     if (rows.some((r) => r.recipeId === recipeId)) return;
     await ctx.db.insert("recipeGroupMembers", { groupId: group._id, recipeId });
@@ -756,6 +802,75 @@ export const run = internalAction({
         });
       }
       summary.issueReports.written++;
+    }
+
+    return summary;
+  },
+});
+
+/**
+ * Post-cutover image recovery: copies only missing legacy bucket images onto
+ * already-migrated recipes without overwriting any destination recipe edits or
+ * restoring images the user removed or replaced after cutover.
+ */
+export const recoverImages = internalAction({
+  args: { apply: v.boolean() },
+  handler: async (ctx, { apply }) => {
+    const config = supabaseConfig();
+    const recipes = await sbFetchAll(config, "recipes", "created_at,id");
+    const bucketPrefix = `${config.base}/storage/v1/object/public/recipe-images/`;
+    const summary = {
+      read: recipes.length,
+      copied: 0,
+      skipped: 0,
+      failed: [] as string[],
+    };
+
+    for (const r of recipes) {
+      const legacyId = String(r.id);
+      const image = str(r.image);
+      if (image === undefined || !image.startsWith(bucketPrefix)) {
+        summary.skipped++;
+        continue;
+      }
+      const existing = await ctx.runQuery(internal.migration.findRecipeImageState, { legacyId });
+      if (!existing || existing.imageStorageId !== undefined || existing.image !== image) {
+        summary.skipped++;
+        continue;
+      }
+      if (!apply) {
+        summary.copied++;
+        continue;
+      }
+      let imageStorageId: Id<"_storage"> | undefined;
+      try {
+        const res = await fetch(image);
+        if (!res.ok) throw new Error(String(res.status));
+        imageStorageId = await ctx.storage.store(await res.blob());
+      } catch (e) {
+        summary.failed.push(`${legacyId}: ${e instanceof Error ? e.message : String(e)}`);
+        continue;
+      }
+      try {
+        const attached = await ctx.runMutation(internal.migration.attachMigratedImage, {
+          legacyId,
+          expectedImage: image,
+          imageStorageId,
+        });
+        if (attached) {
+          summary.copied++;
+        } else {
+          summary.skipped++;
+          await ctx.runMutation(internal.migration.cleanupRecipeImage, { storageId: imageStorageId });
+        }
+      } catch (error) {
+        try {
+          await ctx.runMutation(internal.migration.cleanupRecipeImage, { storageId: imageStorageId });
+        } catch (cleanupError) {
+          console.error("Migration image recovery cleanup failed", legacyId, cleanupError);
+        }
+        throw error;
+      }
     }
 
     return summary;

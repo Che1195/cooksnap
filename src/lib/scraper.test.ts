@@ -1892,4 +1892,50 @@ describe("OG fallback instruction scoping", () => {
     expect(result!.instructions).not.toContain("Top 10 pasta dishes");
     expect(result!.instructions).not.toContain("Best knife sharpeners");
   });
+
+  describe("relative and invalid image URL resolution (CS-12)", () => {
+    it("resolves root-relative and protocol-relative JSON-LD image URLs against the page URL", () => {
+      const rootRelativeHtml = `
+        <html><head><script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "Recipe",
+          name: "Rice",
+          image: "/images/rice.png",
+          recipeIngredient: ["1 cup rice"],
+          recipeInstructions: ["Cook rice."],
+        })}</script></head><body></body></html>
+      `;
+      expect(scrapeRecipe(rootRelativeHtml, "https://food.example.com/posts/rice")?.image).toBe(
+        "https://food.example.com/images/rice.png",
+      );
+
+      const protocolRelativeHtml = `
+        <html><head><script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "Recipe",
+          name: "Rice",
+          image: "//cdn.example.com/rice.png",
+          recipeIngredient: ["1 cup rice"],
+          recipeInstructions: ["Cook rice."],
+        })}</script></head><body></body></html>
+      `;
+      expect(scrapeRecipe(protocolRelativeHtml, "https://food.example.com/posts/rice")?.image).toBe(
+        "https://cdn.example.com/rice.png",
+      );
+    });
+
+    it("drops non-http(s) image URLs so optional bad images never break imports", () => {
+      const html = `
+        <html><head><script type="application/ld+json">${JSON.stringify({
+          "@context": "https://schema.org",
+          "@type": "Recipe",
+          name: "Rice",
+          image: "javascript:alert(1)",
+          recipeIngredient: ["1 cup rice"],
+          recipeInstructions: ["Cook rice."],
+        })}</script></head><body></body></html>
+      `;
+      expect(scrapeRecipe(html, "https://food.example.com/posts/rice")?.image).toBeNull();
+    });
+  });
 });

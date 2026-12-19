@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Toaster, toast } from "sonner";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import MealPlanPage from "../meal-plan/page";
@@ -11,14 +11,19 @@ const actions = vi.hoisted(() => ({
   restoreShoppingItems: vi.fn(),
 }));
 
+const listData = vi.hoisted(() => ({
+  shopping: [{ id: "visible", text: "Apples", checked: true }],
+  grocery: [] as Array<{ id: string; text: string; checked: boolean }>,
+}));
+
 vi.mock("@/lib/convex/use-shopping", () => ({
   useShoppingActions: () => actions,
-  useShoppingList: () => [{ id: "visible", text: "Apples", checked: true }],
+  useShoppingList: () => listData.shopping,
 }));
 vi.mock("@/lib/convex/use-offline-snapshot", () => ({
   useOfflineSnapshot: (_key: string, data: unknown) => ({ data, offline: false, disconnected: false }),
 }));
-vi.mock("@/lib/convex/use-grocery", () => ({ useGroceryList: () => [], useGroceryActions: () => ({}) }));
+vi.mock("@/lib/convex/use-grocery", () => ({ useGroceryList: () => listData.grocery, useGroceryActions: () => ({}) }));
 vi.mock("@/lib/convex/use-recipes", () => ({ useRecipes: () => [] }));
 vi.mock("@/lib/convex/use-meal-plan", () => ({ useMealPlan: () => ({}), useMealPlanActions: () => ({}) }));
 vi.mock("@/lib/convex/use-templates", () => ({ useTemplates: () => [], useTemplateActions: () => ({}) }));
@@ -29,6 +34,8 @@ vi.mock("@/components/user-menu", () => ({ UserMenu: () => null }));
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(new Date(2026, 11, 30, 12)); // Wednesday, local time
+  listData.shopping = [{ id: "visible", text: "Apples", checked: true }];
+  listData.grocery = [];
   actions.generateShoppingList.mockResolvedValue(undefined);
   actions.restoreShoppingItems.mockResolvedValue(undefined);
 });
@@ -84,4 +91,20 @@ it.each([
   await screen.findByText(message);
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   expect(actions.restoreShoppingItems).toHaveBeenCalledExactlyOnceWith(removed);
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Undo" })).toBeNull());
+});
+
+it("displays range and decimal quantities as stored without rewriting amounts (CS-09)", () => {
+  listData.shopping = [
+    { id: "range", text: "1-2 cups rice, rinsed", checked: false },
+    { id: "dec", text: "0.3 cup milk", checked: false },
+    { id: "beef", text: "1.4 lb beef", checked: false },
+  ];
+  render(<ShoppingListPage />);
+  expect(screen.getByText("1-2 cups rice")).toBeTruthy();
+  expect(screen.getByText(", rinsed")).toBeTruthy();
+  expect(screen.getByText("0.3 cup milk")).toBeTruthy();
+  expect(screen.getByText("1.4 lb beef")).toBeTruthy();
+  expect(screen.queryByText("1 cups rice")).toBeNull();
+  expect(screen.queryByText("1/4 cup milk")).toBeNull();
 });

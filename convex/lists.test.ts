@@ -136,5 +136,12 @@ describe("shopping and grocery lists", () => {
     expect((await alice.query(api.checkedIngredients.list, {}))[r]).toEqual([1]);
     await alice.mutation(api.checkedIngredients.clear, { recipeId: r });
     expect(await alice.query(api.checkedIngredients.list, {})).toEqual({});
+
+    // Rejects negative, fractional, and out-of-bounds ingredient indices (CS-18).
+    for (const bad of [-1, -3.5, 0.5, 2, 100]) {
+      await expect(
+        alice.mutation(api.checkedIngredients.toggle, { recipeId: r, index: bad }),
+      ).rejects.toThrow("Invalid ingredient index");
+    }
   });
 });

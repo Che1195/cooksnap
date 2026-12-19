@@ -1,7 +1,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import Image from "next/image";
+import { RecipeImage } from "@/components/recipe-image";
 import {
   ExternalLink,
   Trash2,
@@ -65,9 +65,10 @@ interface RecipeDetailProps {
   recipe: Recipe;
   onDelete?: () => void;
   onCook?: (ratio: number) => void;
+  offline?: boolean;
 }
 
-export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
+export function RecipeDetail({ recipe, onDelete, onCook, offline = false }: RecipeDetailProps) {
   const { updateTags } = useRecipeActions();
   const checked = useCheckedIngredients()?.[recipe.id] ?? EMPTY_ARRAY;
   const { toggleIngredient, clearCheckedIngredients } = useCheckedActions();
@@ -84,7 +85,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
     : false;
 
   const toggleFavorite = async () => {
-    if (!favoritesGroup) return;
+    if (!favoritesGroup || offline) return;
     try {
       if (isFavorite) {
         await removeRecipeFromGroup(favoritesGroup.id, recipe.id);
@@ -98,6 +99,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
 
   /** Optimistic on the hook; the toast only fires if the server rejects it. */
   const toggleChecked = (index: number) => {
+    if (offline) return;
     void toggleIngredient(recipe.id, index).catch(() =>
       toast.error("Failed to update ingredient"),
     );
@@ -142,7 +144,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
       {/* Hero image */}
       {recipe.image && (
         <div className="relative aspect-[16/10] w-full bg-muted">
-          <Image
+          <RecipeImage
             src={recipe.image}
             alt={recipe.title}
             fill
@@ -164,7 +166,8 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
               <button
                 type="button"
                 onClick={() => void toggleFavorite()}
-                className="mt-1 shrink-0"
+                disabled={offline}
+                className="mt-1 shrink-0 disabled:opacity-50"
                 aria-label={
                   isFavorite ? "Remove from favorites" : "Add to favorites"
                 }
@@ -295,6 +298,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
           <Button
             variant="outline"
             className="flex-1"
+            disabled={offline}
             onClick={() => setScheduleOpen(true)}
           >
             <CalendarPlus className="mr-1 h-4 w-4" aria-hidden="true" />
@@ -303,6 +307,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
           <Button
             variant="outline"
             className="flex-1"
+            disabled={offline}
             onClick={() => setMealPrepOpen(true)}
           >
             <Copy className="mr-1 h-4 w-4" aria-hidden="true" />
@@ -330,7 +335,8 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
           <div className="flex gap-3">
             <button
               type="button"
-              className="flex items-center gap-2 py-1"
+              disabled={offline}
+              className="flex items-center gap-2 py-1 disabled:opacity-50"
               onClick={() => {
                 setTagsOpen((o) => !o);
                 setGroupsOpen(false);
@@ -352,7 +358,8 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
             {recipeGroups.length > 0 && (
               <button
                 type="button"
-                className="flex items-center gap-2 py-1"
+                disabled={offline}
+                className="flex items-center gap-2 py-1 disabled:opacity-50"
                 onClick={() => {
                   setGroupsOpen((o) => !o);
                   setTagsOpen(false);
@@ -447,6 +454,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
                 variant="ghost"
                 size="sm"
                 className="h-7 text-xs text-muted-foreground"
+                disabled={offline}
                 onClick={() => {
                   const items = projection.ingredients;
                   void addIngredientsToShoppingList(items, recipe.id).then(
@@ -464,6 +472,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
                   variant="ghost"
                   size="sm"
                   className="h-7 text-xs text-muted-foreground"
+                  disabled={offline}
                   onClick={() => {
                     void clearCheckedIngredients(recipe.id).catch(() =>
                       toast.error("Failed to reset checked ingredients"),
@@ -651,7 +660,7 @@ export function RecipeDetail({ recipe, onDelete, onCook }: RecipeDetailProps) {
           <div>
             <AlertDialog>
               <AlertDialogTrigger asChild>
-                <Button variant="destructive" size="sm">
+                <Button variant="destructive" size="sm" disabled={offline}>
                   <Trash2 className="mr-1 h-4 w-4" aria-hidden="true" />
                   Delete
                 </Button>

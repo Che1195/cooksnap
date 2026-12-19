@@ -5,10 +5,12 @@ import { useRouter } from "next/navigation";
 import { ArrowLeft, Pencil, Loader2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { FeedbackButton } from "@/components/feedback-button";
+import { OfflineBanner } from "@/components/offline-banner";
 import { RecipeDetail } from "@/components/recipe-detail";
 import { RecipeEditForm } from "@/components/recipe-edit-form";
 import { useRecipeStore } from "@/stores/recipe-store";
 import { useRecipeActions, useRecipes } from "@/lib/convex/use-recipes";
+import { useOfflineSnapshot } from "@/lib/convex/use-offline-snapshot";
 import { toast } from "sonner";
 
 export default function RecipeDetailPage({
@@ -21,14 +23,16 @@ export default function RecipeDetailPage({
   // Read from the list rather than `useRecipe(id)`: `api.recipes.get` validates
   // its argument as an `Id<"recipes">`, so a hand-typed or stale URL would throw
   // instead of rendering the "Recipe not found" state below.
-  const recipes = useRecipes();
+  const { data: recipes, offline, disconnected } = useOfflineSnapshot("recipes", useRecipes());
+  const readOnly = offline || disconnected;
+  const isLoading = !offline && recipes === undefined;
   const recipe = recipes?.find((r) => r.id === id);
   const { deleteRecipe } = useRecipeActions();
   const startCooking = useRecipeStore((s) => s.startCooking);
   const [editing, setEditing] = useState(false);
   const [isDeleting, setIsDeleting] = useState(false);
 
-  if (recipes === undefined || isDeleting) {
+  if (isLoading || isDeleting) {
     return (
       <div className="flex flex-col items-center py-20">
         <Loader2 className="h-8 w-8 animate-spin text-muted-foreground" />
@@ -41,11 +45,14 @@ export default function RecipeDetailPage({
 
   if (!recipe) {
     return (
-      <div className="flex flex-col items-center py-20 text-center">
+      <div className="flex flex-col items-center py-20 text-center px-4">
+        {disconnected && <OfflineBanner variant={offline ? "snapshot" : "live"} />}
         <span className="text-4xl" role="img" aria-label="Not found">
           🤷
         </span>
-        <p className="mt-4 text-muted-foreground">Recipe not found.</p>
+        <p className="mt-4 text-muted-foreground">
+          {offline ? "Recipe not available offline." : "Recipe not found."}
+        </p>
         <Button
           variant="outline"
           className="mt-4"
@@ -58,6 +65,7 @@ export default function RecipeDetailPage({
   }
 
   const handleDelete = async () => {
+    if (readOnly) return;
     setIsDeleting(true);
     try {
       await deleteRecipe(recipe.id);
@@ -90,6 +98,7 @@ export default function RecipeDetailPage({
         <Button
           variant="ghost"
           size="icon"
+          disabled={readOnly && !editing}
           onClick={() => setEditing(!editing)}
           aria-label={editing ? "Cancel editing" : "Edit recipe"}
         >
@@ -97,7 +106,12 @@ export default function RecipeDetailPage({
         </Button>
         <FeedbackButton />
       </div>
-      {editing ? (
+      {disconnected && (
+        <div className="px-4 pt-3">
+          <OfflineBanner variant={offline ? "snapshot" : "live"} />
+        </div>
+      )}
+      {editing && !readOnly ? (
         <RecipeEditForm
           recipe={recipe}
           onSave={() => setEditing(false)}
@@ -107,6 +121,7 @@ export default function RecipeDetailPage({
         <RecipeDetail
           key={recipe.id}
           recipe={recipe}
+          offline={readOnly}
           onDelete={handleDelete}
           onCook={handleCook}
         />

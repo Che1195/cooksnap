@@ -4,9 +4,21 @@ import type { MutationCtx, QueryCtx } from "../_generated/server";
 
 export type Ctx = QueryCtx | MutationCtx;
 
+export async function getAccountDeletion(
+  ctx: Ctx,
+  clerkId: string,
+): Promise<Doc<"accountDeletions"> | null> {
+  return ctx.db
+    .query("accountDeletions")
+    .withIndex("by_clerkId", (q) => q.eq("clerkId", clerkId))
+    .unique();
+}
+
 export async function requireUser(ctx: Ctx): Promise<Doc<"users">> {
   const identity = await ctx.auth.getUserIdentity();
   if (!identity) throw new ConvexError("Unauthenticated");
+  const deletion = await getAccountDeletion(ctx, identity.subject);
+  if (deletion) throw new ConvexError("Account deletion in progress");
   const user = await ctx.db
     .query("users")
     .withIndex("by_clerkId", (q) => q.eq("clerkId", identity.subject))

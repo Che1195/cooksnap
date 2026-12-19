@@ -45,23 +45,31 @@ Both modes log progress after every 25 eligible recipes.
   Both modes count corrections for linked users, including reruns when the
   user already has list rows. `read` includes all source rows.
 
-If `images.failed` contains errors, fix the cause and re-run. Images are retried
-for recipes that have no stored file. In dry run, `images.copied` counts images
-that would be copied. Apply counts an image after the recipe references it.
-If the recipe upsert throws, the action tries to delete the newly uploaded file
-if no recipe references it. The original error still stops the run, and any
-cleanup error is logged separately.
+If `images.failed` contains errors after cutover, fix the cause and run the
+dedicated image-only recovery action instead of re-running `migration:run`:
 
-Re-running is safe. Recipes, groups, templates and issue reports are upserted
-by legacy ID. Group memberships, meal plans and issue memberships use their
-Convex references to detect duplicates. Shopping
-items, grocery items and checked ingredients have no such key, so they are
-imported per user, all at once: the first run imports a user's rows and later
-runs see rows already there and leave them alone. Their `written` count is
-therefore the number of rows inserted in apply mode (0 on a re-run) and the
-number of eligible rows in a dry run. For shopping and grocery rows, dry run
-counts eligible rows after text cleanup. A user whose list rows need re-importing
-must have that table emptied for them first.
+    bunx convex run migration:recoverImages '{"apply": false}'
+    bunx convex run migration:recoverImages '{"apply": true}'
+
+`migration:recoverImages` copies only missing legacy bucket images onto
+already-migrated recipes whose image URL still points to the legacy bucket. It
+never overwrites recipe edits made in Convex after cutover, and it skips recipes
+whose image was removed or replaced. In dry run (`apply: false`), `copied`
+counts images that would be copied. If attaching fails, the action tries to
+delete the newly uploaded file if no recipe references it.
+
+Only run `migration:run` during a frozen cutover (before users edit data in
+Convex). Re-running `migration:run` upserts recipes, groups, templates and issue
+reports by legacy ID and **overwrites destination edits** with legacy fields
+(while preserving existing stored `imageStorageId` references). Group
+memberships, meal plans and issue memberships use their Convex references to
+detect duplicates. Shopping items, grocery items and checked ingredients have no
+such key, so they are imported per user, all at once: the first run imports a
+user's rows and later runs see rows already there and leave them alone. Their
+`written` count is therefore the number of rows inserted in apply mode (0 on a
+re-run) and the number of eligible rows in a dry run. For shopping and grocery
+rows, dry run counts eligible rows after text cleanup. A user whose list rows
+need re-importing must have that table emptied for them first.
 
 User display names come from the Supabase `profiles` table and overwrite the
 name Clerk supplied.

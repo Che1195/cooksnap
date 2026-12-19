@@ -10,7 +10,7 @@
 "use client";
 
 import { useState, useMemo } from "react";
-import Image from "next/image";
+import { RecipeImage } from "@/components/recipe-image";
 import { ChevronLeft, ChevronRight, CalendarDays, RotateCcw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Calendar } from "@/components/ui/calendar";
@@ -63,7 +63,7 @@ export function SchedulePickerSheet({ recipe, open, onOpenChange }: SchedulePick
           <SheetTitle className="text-left">Add to Schedule</SheetTitle>
           <div className="flex items-center gap-2 text-left">
             {recipe.image && (
-              <Image
+              <RecipeImage
                 src={recipe.image}
                 alt={recipe.title}
                 width={28}
@@ -180,7 +180,7 @@ export function SchedulePickerSheet({ recipe, open, onOpenChange }: SchedulePick
                       >
                         <span className="w-14 shrink-0 text-left font-medium">{SLOT_LABELS[slot]}</span>
                         {firstOther?.image && (
-                          <Image
+                          <RecipeImage
                             src={firstOther.image}
                             alt={firstOther.title}
                             width={24}

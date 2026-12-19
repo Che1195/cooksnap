@@ -2,7 +2,7 @@
 
 import { FeedbackButton } from "@/components/feedback-button";
 import { useCurrentUser } from "@/lib/convex/use-user";
-import { useRecipeStore } from "@/stores/recipe-store";
+import { clearClientUserState } from "@/lib/clear-client-state";
 import { Button } from "@/components/ui/button";
 import {
   DropdownMenu,
@@ -12,7 +12,6 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu";
 import { User, LogOut, MessageSquareWarning } from "lucide-react";
-import Image from "next/image";
 import { useRouter } from "next/navigation";
 
 export function UserMenu() {
@@ -32,9 +31,9 @@ export function UserMenu() {
   const safeAvatarUrl = typeof rawAvatar === "string" && rawAvatar.startsWith("https://") ? rawAvatar : null;
 
   async function handleSignOut() {
-    // Clear client-side data before sign-out so nothing leaks between accounts
-    // (R5-5). Clerk's signOut also redirects to /login on its own.
-    useRecipeStore.getState().clear();
+    // Clear client-side data and SW caches before sign-out so nothing leaks
+    // between accounts (R5-5 / CS-14). Clerk's signOut redirects to /login.
+    clearClientUserState();
     await signOut();
   }
 
@@ -50,12 +49,13 @@ export function UserMenu() {
           aria-label="User menu"
         >
           {safeAvatarUrl ? (
-            <Image
+            // eslint-disable-next-line @next/next/no-img-element -- Third-party OAuth avatars intentionally bypass /_next/image.
+            <img
               src={safeAvatarUrl}
               alt=""
               width={32}
               height={32}
-              className="h-8 w-8 rounded-full"
+              className="h-8 w-8 rounded-full object-cover"
               referrerPolicy="no-referrer"
             />
           ) : (

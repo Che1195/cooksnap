@@ -84,9 +84,31 @@ export default defineSchema({
     idempotencyKey: v.string(),
     month: v.string(),
     reservedMicros: v.number(),
+    analysisState: v.optional(
+      v.union(v.literal("admitted"), v.literal("reserved"), v.literal("released")),
+    ),
   })
     .index("by_user_key", ["userId", "idempotencyKey"])
     .index("by_user", ["userId"]),
+
+  pendingImageUploads: defineTable({
+    userId: v.id("users"),
+    storageId: v.id("_storage"),
+  })
+    .index("by_storageId", ["storageId"])
+    .index("by_user", ["userId"]),
+
+  imageUploadAttempts: defineTable({
+    userId: v.id("users"),
+  }).index("by_user", ["userId"]),
+
+  accountDeletions: defineTable({
+    clerkId: v.string(),
+    status: v.union(v.literal("pending"), v.literal("completed")),
+    requestedAt: v.number(),
+    dataPurgedAt: v.optional(v.number()),
+    completedAt: v.optional(v.number()),
+  }).index("by_clerkId", ["clerkId"]),
 
   importBudgets: defineTable({
     month: v.string(),

@@ -3,6 +3,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { useAuth } from "@clerk/nextjs";
 import { useConvex } from "convex/react";
+import type { ConnectionState } from "convex/browser";
 
 /**
  * Prefix chosen so `ClearOnSignOut` (see
@@ -27,6 +28,26 @@ function readSnapshot<T>(storageKey: string | null): T | undefined {
   }
 }
 
+function isBrowserOnline(): boolean {
+  return typeof navigator === "undefined" ? true : navigator.onLine !== false;
+}
+
+/**
+ * Treat the initial cold-start WebSocket handshake while the browser is online
+ * as connecting rather than offline, so the banner does not flash on page load.
+ */
+export function isConnectionDisconnected(
+  state: Partial<ConnectionState>,
+  browserOnline: boolean,
+): boolean {
+  if (!browserOnline) return true;
+  if (state.isWebSocketConnected) return false;
+  if (state.hasEverConnected === false && (state.connectionRetries ?? 0) === 0) {
+    return false;
+  }
+  return true;
+}
+
 /**
  * Mirrors a live Convex query into localStorage and serves the last saved copy
  * while the socket is down and the query has nothing to give.
@@ -43,7 +64,9 @@ export function useOfflineSnapshot<T>(
   const convex = useConvex();
   const { userId } = useAuth();
   const storageKey = userId ? `${PREFIX}${userId}:${key}` : null;
-  const [connected, setConnected] = useState(true);
+  const [disconnected, setDisconnected] = useState(() =>
+    isConnectionDisconnected(convex.connectionState(), isBrowserOnline()),
+  );
 
   useEffect(() => {
     if (storageKey === null || live === undefined) return;
@@ -55,14 +78,25 @@ export function useOfflineSnapshot<T>(
   }, [storageKey, live]);
 
   useEffect(() => {
-    const read = () => setConnected(convex.connectionState().isWebSocketConnected);
-    read();
-    const id = window.setInterval(read, 2000);
-    return () => window.clearInterval(id);
+    const sync = (state: Partial<ConnectionState> = convex.connectionState()) => {
+      setDisconnected(isConnectionDisconnected(state, isBrowserOnline()));
+    };
+    sync();
+    const unsubscribe =
+      typeof convex.subscribeToConnectionState === "function"
+        ? convex.subscribeToConnectionState((state) => sync(state))
+        : undefined;
+    const handleNetworkChange = () => sync();
+    window.addEventListener("online", handleNetworkChange);
+    window.addEventListener("offline", handleNetworkChange);
+    return () => {
+      unsubscribe?.();
+      window.removeEventListener("online", handleNetworkChange);
+      window.removeEventListener("offline", handleNetworkChange);
+    };
   }, [convex]);
 
-  const offline = !connected && live === undefined;
-  const disconnected = !connected;
+  const offline = disconnected && live === undefined;
   // Read the latest saved copy when falling back or switching users.
   const stored = useMemo(() => offline ? readSnapshot<T>(storageKey) : undefined, [offline, storageKey]);
   return { data: live ?? stored, offline, disconnected };

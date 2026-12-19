@@ -133,6 +133,26 @@ const NO_DEPLURALIZE = new Set([
   "tzatziki",
 ]);
 
+/** Singular "-f" food words whose plural ends in "-ves" (e.g. "bay leaves" -> "bay leaf"). */
+const VES_TO_F = ["leaves", "halves", "loaves", "calves", "sheaves"];
+
+/** Singular "-ie" food words whose plural ends in "-ies" (e.g. "cookies" -> "cookie"). */
+const IES_TO_IE = [
+  "cookies",
+  "brownies",
+  "smoothies",
+  "pies",
+  "veggies",
+  "hoagies",
+  "perogies",
+  "pierogies",
+  "calories",
+];
+
+function endsWithWord(text: string, words: string[]): boolean {
+  return words.some((word) => text === word || text.endsWith(` ${word}`));
+}
+
 /**
  * Normalize an ingredient name for grouping.
  * Lowercases, trims, collapses whitespace, and strips basic plural "s".
@@ -146,12 +166,17 @@ export function normalizeIngredientName(name: string): string {
     if (n.endsWith("oes")) {
       n = n.slice(0, -2);
     }
+    // "cookies" → "cookie" (singular already ends in "-ie")
+    else if (endsWithWord(n, IES_TO_IE)) {
+      n = n.slice(0, -1);
+    }
     // "berries" → "berry" (strip "ies", add "y")
     else if (n.endsWith("ies")) {
       n = n.slice(0, -3) + "y";
     }
-    // "leaves" → "leaf" (strip "ves", add "f")
-    else if (n.endsWith("ves")) {
+    // "leaves" → "leaf", "walnut halves" → "walnut half" (only for known -f words,
+    // leaving "olives" → "olive", "chives" → "chive", "cloves" → "clove")
+    else if (endsWithWord(n, VES_TO_F)) {
       n = n.slice(0, -3) + "f";
     }
     // General: strip trailing "s"

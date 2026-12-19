@@ -62,6 +62,7 @@ export class CaptureError extends Error {
     message: string,
     public status = 502,
     public retryAfter?: number,
+    public reservationUnused = false,
   ) {
     super(message);
   }
@@ -98,6 +99,8 @@ export async function interpretCapture(
     throw new CaptureError(
       "Recipe analysis is not configured. Please try again later.",
       503,
+      undefined,
+      true,
     );
   const structured = source.method === "structured" && !!source.candidate;
   const outputSchema = z.object({
@@ -147,6 +150,8 @@ export async function interpretCapture(
     throw new CaptureError(
       "Recipe analysis is unavailable. Please try again later.",
       503,
+      undefined,
+      true,
     );
   const count = z
     .object({ input_tokens: z.number().int().nonnegative() })
@@ -155,6 +160,8 @@ export async function interpretCapture(
     throw new CaptureError(
       "This recipe is too large to analyze. Try a shorter recipe page.",
       422,
+      undefined,
+      true,
     );
   let attempts = 0;
   let inputTokens = 0;

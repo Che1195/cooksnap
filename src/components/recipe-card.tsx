@@ -2,7 +2,7 @@
 
 import { useState } from "react";
 import Link from "next/link";
-import Image from "next/image";
+import { RecipeImage } from "@/components/recipe-image";
 import { Clock, Users, CalendarPlus, Heart, Copy } from "lucide-react";
 
 import { Card, CardContent } from "@/components/ui/card";
@@ -63,7 +63,7 @@ export function RecipeCard({ recipe, onPick, offline = false }: RecipeCardProps)
     <Card className="relative gap-0 overflow-hidden py-0 transition-shadow hover:shadow-md">
       <div className="relative aspect-[4/3] bg-muted">
         {recipe.image ? (
-          <Image
+          <RecipeImage
             src={recipe.image}
             alt={recipe.title}
             fill

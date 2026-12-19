@@ -18,18 +18,49 @@ interface RecipeExportEnvelope {
   app: "cooksnap";
   version: number;
   exportedAt: string;
+  imageMode: "links";
   recipes: Recipe[];
 }
 
-/** Serialize the full recipe collection to pretty-printed JSON. */
+export interface ImportSummary {
+  added: number;
+  skipped: number;
+  unrecoverableImages: string[];
+}
+
+/** Serialize the full recipe collection (data + image links, not bundled binaries) to JSON. */
 export function serializeRecipeExport(recipes: Recipe[]): string {
   const envelope: RecipeExportEnvelope = {
     app: "cooksnap",
     version: EXPORT_VERSION,
     exportedAt: new Date().toISOString(),
+    imageMode: "links",
     recipes,
   };
   return JSON.stringify(envelope, null, 2);
+}
+
+/** Format a user-facing backup restore summary, explicitly listing unrecoverable images. */
+export function formatImportSummary({
+  added,
+  skipped,
+  unrecoverableImages,
+}: ImportSummary): string {
+  let summary =
+    `Imported ${added} recipe${added === 1 ? "" : "s"}` +
+    (skipped
+      ? `, skipped ${skipped} duplicate${skipped === 1 ? "" : "s"}`
+      : "");
+  if (unrecoverableImages.length > 0) {
+    const preview = unrecoverableImages.slice(0, 3).join(", ");
+    const overflow =
+      unrecoverableImages.length > 3
+        ? ` and ${unrecoverableImages.length - 3} more`
+        : "";
+    const count = unrecoverableImages.length;
+    summary += `. ${count} image${count === 1 ? "" : "s"} could not be recovered (${preview}${overflow}).`;
+  }
+  return summary;
 }
 
 const DIFFICULTIES = new Set(["Easy", "Medium", "Hard"]);

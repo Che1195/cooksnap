@@ -32,11 +32,11 @@ bun run test      # vitest unit/integration suite
 bun run test:e2e  # Playwright core-loop smoke test (see below)
 ```
 
-Browser tests need a running app, Clerk keys in `.env.local`, and a **disposable** Clerk development user named by `E2E_CLERK_USER_EMAIL`. They write real recipes and preferences. Set `PLAYWRIGHT_BASE_URL` to the existing server and run with `--workers=1` because preferences are account-wide. Without the email, authenticated tests skip. The accessibility tests use a temporary Chromium profile and test-only extension to verify native 200% browser zoom. Delete the disposable account through the app afterward to remove any remaining fixtures. Playwright clears only `test-results/playwright/`; keep evaluation archives outside that subdirectory.
+Browser tests need a running app, Clerk dev keys in `.env.local`, `COOKSNAP_E2E_ISOLATED=1`, and a **disposable** Clerk development user named by `E2E_CLERK_USER_EMAIL`. They write real recipes and preferences. Preflight blocks authenticated runs against non-local origins (unless explicitly allowlisted in `COOKSNAP_E2E_ALLOWED_ORIGINS`), missing `COOKSNAP_E2E_ISOLATED=1`, production Convex deployments (`prod:`), or live Clerk keys (`pk_live_`/`sk_live_`). Set `PLAYWRIGHT_BASE_URL` to the existing server and run with `--workers=1` because preferences are account-wide. Without the email, authenticated tests skip. The accessibility tests use a temporary Chromium profile and test-only extension to verify native 200% browser zoom. Delete the disposable account through the app afterward to remove any remaining fixtures. Playwright clears only `test-results/playwright/`; keep evaluation archives outside that subdirectory.
 
 ## Offline
 
-In production, the service worker (`public/sw.js`) caches the app shell and pages. When Convex is disconnected, the recipe, shopping, and grocery lists can show the signed-in user's last saved snapshot from `localStorage`. These lists are read-only until Convex reconnects, including their checkboxes.
+In production, the service worker (`public/sw.js`) caches static assets and same-URL non-auth pages, and clears page/image caches on sign-out or account deletion. When Convex is disconnected, the recipe list, recipe detail, cooking view, shopping list, and grocery list fall back to the signed-in user's last saved snapshot from `localStorage`. Convex-backed writes stay disabled until Convex reconnects.
 
 ## Environment
 
@@ -54,6 +54,7 @@ In production, the service worker (`public/sw.js`) caches the app shell and page
 | `CLOUDFLARE_ACCOUNT_ID` | Optional — enables the SPA-rendering scrape fallback |
 | `CLOUDFLARE_BR_API_TOKEN` | Optional — Browser Rendering API token |
 | `META_API_KEY` | Server-only Meta Model API key for recipe interpretation; never use a `NEXT_PUBLIC_` prefix |
+| `CONVEX_SERVER_SECRET` | Shared server-only HMAC secret set in both Next.js (`.env.local` / Vercel) and Convex (`bunx convex env set CONVEX_SERVER_SECRET ...`) to authorize server-controlled import budget reservations, pending image upload registration, and account deletion completion |
 
 Recipe capture uses `muse-spark-1.3` (standard tier) with bounded input/output and a shared Convex generation budget. The initial budget reserves at most $5/month across this deployment, plus limits of 20 imports per user/day and 3/minute. Each admitted import reserves $0.098 for at most two attempts at 12,000 input and 8,000 output tokens each, including reasoning. Failed attempts consume conservative reservations. This cap excludes rendering, hosting, Convex, and other applications using the same provider key.
 

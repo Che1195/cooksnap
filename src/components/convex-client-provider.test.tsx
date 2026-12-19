@@ -20,10 +20,28 @@ afterEach(() => {
   useRecipeStore.getState().clear();
   localStorage.clear();
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
 });
 
-it("clears the cooking session and all CookSnap snapshots on the sign-out transition", async () => {
+it("clears the cooking session, CookSnap snapshots, and user caches on sign-out and expired online sessions", async () => {
   vi.stubEnv("NEXT_PUBLIC_CONVEX_URL", "https://cooksnap-test.convex.cloud");
+  const deleteCache = vi.fn().mockResolvedValue(true);
+  const keysCache = vi.fn().mockResolvedValue([
+    "cooksnap-static-v2",
+    "cooksnap-pages-v2",
+    "cooksnap-images-v2",
+  ]);
+  Object.defineProperty(window, "caches", {
+    configurable: true,
+    value: { keys: keysCache, delete: deleteCache },
+  });
+  const postMessage = vi.fn();
+  Object.defineProperty(navigator, "serviceWorker", {
+    configurable: true,
+    value: { controller: { postMessage } },
+  });
+  const onLineSpy = vi.spyOn(navigator, "onLine", "get").mockReturnValue(false);
+
   const { ConvexClientProvider } = await import("./convex-client-provider");
   const snapshotKeys = ["cooksnap:snapshot:alice:recipes", "cooksnap:snapshot:bob:shopping"];
 
@@ -32,13 +50,15 @@ it("clears the cooking session and all CookSnap snapshots on the sign-out transi
   for (const key of snapshotKeys) localStorage.setItem(key, "[]");
   localStorage.setItem("other-app:settings", "keep");
 
-  const provider = <ConvexClientProvider>{null}</ConvexClientProvider>;
-  const { rerender } = render(provider);
+  // While offline, initial undefined -> false preserves offline snapshots.
+  auth.isSignedIn = undefined;
+  const { rerender } = render(<ConvexClientProvider>{null}</ConvexClientProvider>);
   auth.isSignedIn = false;
   rerender(<ConvexClientProvider>{null}</ConvexClientProvider>);
   for (const key of snapshotKeys) expect(localStorage.getItem(key)).toBe("[]");
   expect(useRecipeStore.getState().cookingRecipeId).toBe("rice");
 
+  // Explicit sign-out (true -> false) always clears store, snapshots, and SW user caches.
   auth.isSignedIn = true;
   rerender(<ConvexClientProvider>{null}</ConvexClientProvider>);
   auth.isSignedIn = undefined;
@@ -56,4 +76,21 @@ it("clears the cooking session and all CookSnap snapshots on the sign-out transi
     expect(localStorage.getItem(key)).toBeNull();
   }
   expect(localStorage.getItem("other-app:settings")).toBe("keep");
+  expect(postMessage).toHaveBeenCalledWith({ type: "CLEAR_USER_CACHES" });
+  await Promise.resolve();
+  expect(deleteCache).toHaveBeenCalledWith("cooksnap-pages-v2");
+  expect(deleteCache).toHaveBeenCalledWith("cooksnap-images-v2");
+  expect(deleteCache).not.toHaveBeenCalledWith("cooksnap-static-v2");
+
+  // While online, an expired session (initial undefined -> false) also sweeps stale snapshots.
+  cleanup();
+  onLineSpy.mockReturnValue(true);
+  localStorage.setItem(snapshotKeys[0], "[]");
+  useRecipeStore.getState().startCooking("soup", 1);
+  auth.isSignedIn = undefined;
+  const second = render(<ConvexClientProvider>{null}</ConvexClientProvider>);
+  auth.isSignedIn = false;
+  second.rerender(<ConvexClientProvider>{null}</ConvexClientProvider>);
+  expect(localStorage.getItem(snapshotKeys[0])).toBeNull();
+  expect(useRecipeStore.getState().cookingRecipeId).toBeNull();
 });

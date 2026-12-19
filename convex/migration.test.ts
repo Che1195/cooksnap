@@ -261,7 +261,7 @@ describe("migration action", () => {
     const imageFetch = vi.fn(() => new Response("image"));
     const fetchMock = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
       const url = new URL(typeof input === "string" ? input : input instanceof URL ? input.href : input.url);
-      if (url.href === image) return imageFetch();
+      if (url.href.startsWith(`${base}/storage/v1/object/public/recipe-images/`)) return imageFetch();
       if (url.pathname === "/auth/v1/admin/users") {
         const perPage = Number(url.searchParams.get("per_page"));
         const start = (Number(url.searchParams.get("page") ?? 1) - 1) * perPage;
@@ -647,5 +647,100 @@ describe("migration action", () => {
       expect(requests.filter((r) => r.url.pathname === `/rest/v1/${table}`).map((r) => r.url.searchParams.get("order"))).toEqual(table === "recipes" ? [order, order] : [order]);
     }
     expect(requests.filter((r) => r.url.pathname === "/rest/v1/recipes").map((r) => r.range)).toEqual(["0-999", "1000-1999"]);
+  });
+
+  it("recoverImages recovers only missing bucket images and preserves post-cutover recipe edits", async () => {
+    const t = makeTest();
+    const alice = t.withIdentity(ALICE);
+    await alice.mutation(api.users.ensure, {});
+
+    const r1 = { ...recipe, id: "r-1", title: "Legacy Pasta", image: `${base}/storage/v1/object/public/recipe-images/r1.jpg` };
+    const r2 = { ...recipe, id: "r-2", title: "Legacy Soup", image: `${base}/storage/v1/object/public/recipe-images/r2.jpg` };
+    const r3 = { ...recipe, id: "r-3", title: "Legacy Salad", image: `${base}/storage/v1/object/public/recipe-images/r3.jpg` };
+
+    const { imageFetch } = mockSupabase({
+      ...tables,
+      recipes: [r1, r2, r3],
+      recipe_ingredients: [
+        { id: "i-1", recipe_id: "r-1", text: "pasta", sort_order: 0 },
+        { id: "i-2", recipe_id: "r-2", text: "broth", sort_order: 0 },
+        { id: "i-3", recipe_id: "r-3", text: "lettuce", sort_order: 0 },
+      ],
+      recipe_instructions: [
+        { id: "s-1", recipe_id: "r-1", text: "Boil", sort_order: 0 },
+        { id: "s-2", recipe_id: "r-2", text: "Simmer", sort_order: 0 },
+        { id: "s-3", recipe_id: "r-3", text: "Toss", sort_order: 0 },
+      ],
+      recipe_tags: [],
+      recipe_group_members: [],
+      meal_plans: [],
+      meal_templates: [],
+      shopping_items: [],
+      grocery_items: [],
+      checked_ingredients: [],
+    });
+
+    // Initial cutover: r-1 succeeds, r-2 and r-3 image downloads fail with 503.
+    imageFetch
+      .mockReturnValueOnce(new Response(new Uint8Array([1, 2, 3]), { status: 200 }))
+      .mockReturnValueOnce(new Response(null, { status: 503 }))
+      .mockReturnValueOnce(new Response(null, { status: 503 }));
+
+    const cutover = await t.action(internal.migration.run, { apply: true, skipUnmatched: false });
+    expect(cutover.images).toEqual({ copied: 1, failed: ["r-2: 503", "r-3: 503"] });
+
+    const id1 = (await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-1" }))!.id;
+    const id2 = (await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-2" }))!.id;
+    const id3 = (await t.query(internal.migration.findRecipeByLegacyId, { legacyId: "r-3" }))!.id;
+    const originalStorage1 = (await t.run((ctx) => ctx.db.get(id1)))?.imageStorageId;
+    expect(originalStorage1).toBeDefined();
+
+    // Post-cutover edits in Convex:
+    // - r-1 (has stored image) gets edited fields
+    // - r-2 (missing stored image) ALSO gets edited fields
+    // - r-3 (missing stored image) has its image explicitly removed by the user
+    await alice.mutation(api.recipes.update, {
+      id: id1,
+      updates: { title: "Edited Pasta", notes: "Post-cutover note", ingredients: ["fresh pasta"] },
+    });
+    await alice.mutation(api.recipes.update, {
+      id: id2,
+      updates: { title: "Edited Soup", notes: "Extra garlic", ingredients: ["rich broth", "garlic"] },
+    });
+    await alice.mutation(api.images.setRecipeImage, { id: id3, image: null });
+
+    // Dry run counts only r-2 and performs no fetches or writes.
+    const dryRun = await t.action(internal.migration.recoverImages, { apply: false });
+    expect(dryRun).toEqual({ read: 3, copied: 1, skipped: 2, failed: [] });
+    expect(imageFetch).toHaveBeenCalledTimes(3);
+
+    // Apply mode recovers ONLY r-2's missing image and preserves all post-cutover edits.
+    const recovered = await t.action(internal.migration.recoverImages, { apply: true });
+    expect(recovered).toEqual({ read: 3, copied: 1, skipped: 2, failed: [] });
+    expect(imageFetch).toHaveBeenCalledTimes(4);
+
+    const doc1 = await t.run((ctx) => ctx.db.get(id1));
+    const doc2 = await t.run((ctx) => ctx.db.get(id2));
+    const doc3 = await t.run((ctx) => ctx.db.get(id3));
+
+    expect(doc1).toMatchObject({
+      title: "Edited Pasta",
+      notes: "Post-cutover note",
+      ingredients: ["fresh pasta"],
+      imageStorageId: originalStorage1,
+    });
+    expect(doc2).toMatchObject({
+      title: "Edited Soup",
+      notes: "Extra garlic",
+      ingredients: ["rich broth", "garlic"],
+    });
+    expect(doc2?.imageStorageId).toBeDefined();
+    expect(doc3?.image).toBeUndefined();
+    expect(doc3?.imageStorageId).toBeUndefined();
+
+    // Subsequent recovery run is a no-op.
+    const repeat = await t.action(internal.migration.recoverImages, { apply: true });
+    expect(repeat).toEqual({ read: 3, copied: 0, skipped: 3, failed: [] });
+    expect(imageFetch).toHaveBeenCalledTimes(4);
   });
 });

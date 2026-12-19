@@ -164,6 +164,20 @@ function extractPrepNote(name: string): { name: string; prepNote: string | null 
 }
 
 /**
+ * Split a stored shopping/grocery item into its main text and optional trailing
+ * prep note without re-parsing or rewriting quantities, ranges, or decimals.
+ */
+export function splitIngredientDisplay(raw: string): {
+  main: string;
+  prepNote: string | null;
+} {
+  const trimmed = raw.trim();
+  if (!trimmed) return { main: "", prepNote: null };
+  const { name, prepNote } = extractPrepNote(trimmed);
+  return { main: name, prepNote };
+}
+
+/**
  * Find the index of the first comma in the string that is not inside parentheses.
  * Returns -1 if no such comma exists.
  */

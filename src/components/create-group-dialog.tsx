@@ -47,6 +47,7 @@ export function CreateGroupDialog({
           </DialogDescription>
         </DialogHeader>
         <Input
+          aria-label="Group name"
           placeholder="Group name..."
           value={name}
           onChange={(e) => setName(e.target.value)}

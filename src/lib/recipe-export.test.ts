@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   serializeRecipeExport,
   parseRecipeExport,
+  formatImportSummary,
   EXPORT_VERSION,
 } from "./recipe-export";
 import type { Recipe } from "@/types";
@@ -30,15 +31,45 @@ const recipe = (overrides: Partial<Recipe> = {}): Recipe => ({
 });
 
 describe("serializeRecipeExport", () => {
-  it("produces a versioned envelope with all recipes", () => {
+  it("produces a versioned envelope with all recipes and marks images as links", () => {
     const json = serializeRecipeExport([recipe()]);
     const parsed = JSON.parse(json);
 
     expect(parsed.app).toBe("cooksnap");
     expect(parsed.version).toBe(EXPORT_VERSION);
+    expect(parsed.imageMode).toBe("links");
     expect(typeof parsed.exportedAt).toBe("string");
     expect(parsed.recipes).toHaveLength(1);
     expect(parsed.recipes[0].title).toBe("Test Pasta");
+  });
+});
+
+describe("formatImportSummary", () => {
+  it("formats clean imports with optional duplicate count", () => {
+    expect(formatImportSummary({ added: 1, skipped: 0, unrecoverableImages: [] })).toBe(
+      "Imported 1 recipe",
+    );
+    expect(formatImportSummary({ added: 2, skipped: 1, unrecoverableImages: [] })).toBe(
+      "Imported 2 recipes, skipped 1 duplicate",
+    );
+  });
+
+  it("explicitly reports unrecoverable images and truncates long lists", () => {
+    expect(
+      formatImportSummary({
+        added: 1,
+        skipped: 0,
+        unrecoverableImages: ["Test Pasta"],
+      }),
+    ).toBe("Imported 1 recipe. 1 image could not be recovered (Test Pasta).");
+
+    expect(
+      formatImportSummary({
+        added: 5,
+        skipped: 0,
+        unrecoverableImages: ["A", "B", "C", "D", "E"],
+      }),
+    ).toBe("Imported 5 recipes. 5 images could not be recovered (A, B, C and 2 more).");
   });
 });
 
