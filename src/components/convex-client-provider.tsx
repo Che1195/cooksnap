@@ -15,7 +15,7 @@ function EnsureUser() {
   const { isAuthenticated } = useConvexAuth();
   const ensure = useMutation(api.users.ensure);
   useEffect(() => {
-    if (isAuthenticated) void ensure({});
+    if (isAuthenticated) void ensure({}).catch(() => {});
   }, [isAuthenticated, ensure]);
   return null;
 }

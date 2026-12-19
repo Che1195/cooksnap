@@ -5,8 +5,9 @@
  * doesn't rot when origin sites reorganize their CDNs.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 
+vi.mock("@clerk/nextjs/server", () => ({ auth: vi.fn() }));
 vi.mock("convex/nextjs", () => ({ fetchMutation: vi.fn(), fetchQuery: vi.fn() }));
 vi.mock("@/lib/convex/server", () => ({ getConvexToken: vi.fn() }));
 
@@ -25,11 +26,16 @@ import { brotliCompressSync, deflateSync, gzipSync } from "node:zlib";
 import type { IncomingMessage, RequestOptions } from "node:http";
 
 import { NextRequest } from "next/server";
+import { auth } from "@clerk/nextjs/server";
 import { POST } from "./route";
+import { getFunctionName, type FunctionReference } from "convex/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { ConvexError } from "convex/values";
 import { api } from "@convex/_generated/api";
 import { getConvexToken } from "@/lib/convex/server";
+import { verifyServerProof } from "@/lib/server-proof";
+
+const SERVER_SECRET = "test-convex-server-secret-persist-image";
 
 
 function mockImageResponse(
@@ -67,8 +73,14 @@ function createRequest(body: Record<string, unknown>): NextRequest {
 
 const recipe = { id: "recipe-1", title: "Pasta" } as unknown as Awaited<ReturnType<typeof fetchQuery>>;
 
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
+
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("CONVEX_SERVER_SECRET", SERVER_SECRET);
+  vi.mocked(auth).mockResolvedValue({ userId: "user_1" } as Awaited<ReturnType<typeof auth>>);
   vi.mocked(dns.lookup).mockReset().mockResolvedValue([{ address: "93.184.216.34", family: 4 }] as never);
   vi.mocked(https.request).mockReset();
   vi.mocked(fetchMutation).mockReset();
@@ -76,7 +88,10 @@ beforeEach(() => {
   vi.mocked(getConvexToken).mockResolvedValue("tok");
   // The route checks ownership before it uploads anything.
   vi.mocked(fetchQuery).mockResolvedValue(recipe);
-  vi.mocked(fetchMutation).mockResolvedValueOnce(uploadUrl).mockResolvedValue(imageUrl);
+  vi.mocked(fetchMutation)
+    .mockResolvedValueOnce(uploadUrl)
+    .mockResolvedValueOnce(null)
+    .mockResolvedValue(imageUrl);
 });
 
 describe("POST /api/persist-image", () => {
@@ -121,6 +136,7 @@ describe("POST /api/persist-image", () => {
   it("discards the upload and returns 404 when attach reports the recipe is gone", async () => {
     vi.mocked(fetchMutation).mockReset()
       .mockResolvedValueOnce(uploadUrl)
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new ConvexError("Recipe not found"))
       .mockResolvedValue(null);
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
@@ -130,13 +146,14 @@ describe("POST /api/persist-image", () => {
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
     expect(res.status).toBe(404);
     expect(await res.json()).toEqual({ error: "Recipe not found" });
-    expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
+    expect(fetchMutation).toHaveBeenNthCalledWith(4, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
     fetchSpy.mockRestore();
   });
 
   it("discards a stale upload and reports a successful skip", async () => {
     vi.mocked(fetchMutation).mockReset()
       .mockResolvedValueOnce(uploadUrl)
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new ConvexError("Recipe image changed"))
       .mockResolvedValue(null);
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(Response.json({ storageId: "storage-1" }));
@@ -144,9 +161,9 @@ describe("POST /api/persist-image", () => {
       const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
       expect(res.status).toBe(200);
       expect(await res.json()).toEqual({ skipped: true });
-      expect(fetchMutation).toHaveBeenNthCalledWith(2, api.images.attach,
+      expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.attach,
         { recipeId: "recipe-1", storageId: "storage-1", expectedImage: dataUri }, { token: "tok" });
-      expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
+      expect(fetchMutation).toHaveBeenNthCalledWith(4, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
     } finally {
       fetchSpy.mockRestore();
     }
@@ -155,6 +172,7 @@ describe("POST /api/persist-image", () => {
   it("discards the upload and returns 502 when attach fails for any other reason", async () => {
     vi.mocked(fetchMutation).mockReset()
       .mockResolvedValueOnce(uploadUrl)
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new ConvexError("Uploaded file not found"))
       .mockResolvedValue(null);
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
@@ -164,13 +182,14 @@ describe("POST /api/persist-image", () => {
     const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: "Failed to attach image" });
-    expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
+    expect(fetchMutation).toHaveBeenNthCalledWith(4, api.images.discard, { storageId: "storage-1" }, { token: "tok" });
     fetchSpy.mockRestore();
   });
 
   it("still reports the attach failure when the discard itself fails", async () => {
     vi.mocked(fetchMutation).mockReset()
       .mockResolvedValueOnce(uploadUrl)
+      .mockResolvedValueOnce(null)
       .mockRejectedValueOnce(new Error("network"))
       .mockRejectedValue(new Error("discard failed"));
     const fetchSpy = vi.spyOn(global, "fetch").mockResolvedValue(
@@ -334,10 +353,27 @@ describe("POST /api/persist-image", () => {
       headers: { "Content-Type": "image/jpeg" },
       body: new Uint8Array([0xff, 0xd8, 0xff, 0xe0]),
     });
-    expect(fetchMutation).toHaveBeenNthCalledWith(2, api.images.attach,
+    const [registerFn, registerArgs, registerOpts] = vi.mocked(fetchMutation).mock.calls[1] as [
+      FunctionReference<"mutation">,
+      { storageId: string; serverProof: string },
+      { token: string },
+    ];
+    expect(getFunctionName(registerFn)).toBe(getFunctionName(api.images.registerUpload));
+    expect(registerArgs.storageId).toBe("storage-1");
+    expect(registerOpts).toEqual({ token: "tok" });
+    expect(await verifyServerProof("image:register", "user_1", "storage-1", registerArgs.serverProof, SERVER_SECRET)).toBe(true);
+    expect(fetchMutation).toHaveBeenNthCalledWith(3, api.images.attach,
       { recipeId: "recipe-1", storageId: "storage-1", expectedImage: "https://example.com/a.jpg" }, { token: "tok" });
 
     fetchSpy.mockRestore();
+  });
+
+  it("fails closed with 503 when CONVEX_SERVER_SECRET is missing", async () => {
+    vi.stubEnv("CONVEX_SERVER_SECRET", "");
+    const res = await POST(createRequest({ recipeId: "recipe-1", imageUrl: dataUri }));
+    expect(res.status).toBe(503);
+    expect(fetchQuery).not.toHaveBeenCalled();
+    expect(fetchMutation).not.toHaveBeenCalled();
   });
 
   it("rejects a data image larger than the decoded byte cap", async () => {

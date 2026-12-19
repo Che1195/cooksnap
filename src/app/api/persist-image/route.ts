@@ -13,11 +13,13 @@
 import { promisify } from "node:util";
 import { brotliDecompress, unzip } from "node:zlib";
 import { NextRequest, NextResponse } from "next/server";
+import { auth } from "@clerk/nextjs/server";
 import { fetchMutation, fetchQuery } from "convex/nextjs";
 import { ConvexError } from "convex/values";
 import { api } from "@convex/_generated/api";
 import type { Id } from "@convex/_generated/dataModel";
 import { getConvexToken } from "@/lib/convex/server";
+import { getServerProofSecret, signServerProof } from "@/lib/server-proof";
 import {
   SSRFError,
   PayloadTooLargeError,
@@ -51,8 +53,15 @@ function decodeDataUri(uri: string): { bytes: Uint8Array; contentType: string } 
 
 export async function POST(request: NextRequest) {
   try {
-    const token = await getConvexToken();
-    if (!token) return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    const session = await auth();
+    const token = session.userId ? await getConvexToken(session) : null;
+    if (!session.userId || !token) {
+      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+    }
+    const serverSecret = getServerProofSecret();
+    if (!serverSecret) {
+      return NextResponse.json({ error: "Image storage is not configured." }, { status: 503 });
+    }
 
     let body: unknown;
     try {
@@ -148,6 +157,13 @@ export async function POST(request: NextRequest) {
     });
     if (!upload.ok) return NextResponse.json({ error: "Upload failed" }, { status: 502 });
     const { storageId } = (await upload.json()) as { storageId: Id<"_storage"> };
+    const serverProof = await signServerProof(
+      "image:register",
+      session.userId,
+      storageId,
+      serverSecret,
+    );
+    await fetchMutation(api.images.registerUpload, { storageId, serverProof }, { token });
 
     try {
       const image = await fetchMutation(api.images.attach, { recipeId: recipeId as Id<"recipes">, storageId, expectedImage: imageUrl }, { token });

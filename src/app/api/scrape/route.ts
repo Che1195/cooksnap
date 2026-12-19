@@ -14,6 +14,7 @@ import { pinnedRecipeFetch as safeFetch } from "@/lib/recipe-capture-fetch";
 import { selectCaptureSource } from "@/lib/recipe-capture-source";
 import { CaptureError, interpretCapture } from "@/lib/recipe-capture-model";
 import { CAPTURE_IMPORT_DEADLINE_MS, CAPTURE_RESPONSE_MARGIN_MS } from "@/lib/recipe-capture-policy";
+import { getServerProofSecret, signServerProof } from "@/lib/server-proof";
 export { isBlockedIP } from "@/lib/safe-fetch";
 export const maxDuration = 60;
 export async function POST(request: NextRequest) {
@@ -90,10 +91,16 @@ async function capture(
     const token = await getConvexToken(session);
     if (!token)
       throw new CaptureError("Please sign in again before importing.", 401);
+    const serverSecret = getServerProofSecret();
+    if (!serverSecret)
+      throw new CaptureError(
+        "Recipe analysis is not configured. Please try again later.",
+        503,
+      );
     signal.throwIfAborted();
     stage = "admission";
     const admission = await fetchMutation(
-      api.imports.reserve,
+      api.imports.admit,
       { importId },
       { token },
     );
@@ -156,12 +163,74 @@ async function capture(
         "No usable recipe content was found. Try another recipe link.",
         422,
       );
-    stage = "analysis";
-    const { telemetry, ...recipe } = await interpretCapture(
-      source,
-      signal,
-      { deadlineAt: started + CAPTURE_IMPORT_DEADLINE_MS - CAPTURE_RESPONSE_MARGIN_MS },
+    signal.throwIfAborted();
+    const analysisDeadlineAt =
+      started + CAPTURE_IMPORT_DEADLINE_MS - CAPTURE_RESPONSE_MARGIN_MS;
+    if (Date.now() >= analysisDeadlineAt)
+      throw new DOMException("Recipe analysis deadline reached", "TimeoutError");
+
+    stage = "budget_reservation";
+    const reserveProof = await signServerProof(
+      "import:reserve",
+      session.userId,
+      importId,
+      serverSecret,
     );
+    const reservation = await fetchMutation(
+      api.imports.reserveAnalysis,
+      { importId, serverProof: reserveProof },
+      { token },
+    );
+    if (!reservation.allowed)
+      throw new CaptureError(
+        reservation.reason === "duplicate"
+          ? "This import has already started. Start a new import to retry."
+          : "Recipe analysis reached its monthly budget. Try again next month.",
+        reservation.reason === "duplicate" ? 409 : 429,
+        reservation.retryAfter || undefined,
+      );
+
+    const releaseUnusedReservation = async () => {
+      try {
+        const releaseProof = await signServerProof(
+          "import:release",
+          session.userId,
+          importId,
+          serverSecret,
+        );
+        await fetchMutation(
+          api.imports.releaseAnalysis,
+          { importId, serverProof: releaseProof },
+          { token },
+        );
+      } catch (releaseError) {
+        console.error("recipe_capture_release_failed", {
+          errorType: releaseError instanceof Error ? releaseError.name : "UnknownError",
+        });
+      }
+    };
+
+    if (signal.aborted || Date.now() >= analysisDeadlineAt) {
+      await releaseUnusedReservation();
+      signal.throwIfAborted();
+      throw new DOMException("Recipe analysis deadline reached", "TimeoutError");
+    }
+
+    stage = "analysis";
+    let result: Awaited<ReturnType<typeof interpretCapture>>;
+    try {
+      result = await interpretCapture(
+        source,
+        signal,
+        { deadlineAt: analysisDeadlineAt },
+      );
+    } catch (analysisError) {
+      if (analysisError instanceof CaptureError && analysisError.reservationUnused) {
+        await releaseUnusedReservation();
+      }
+      throw analysisError;
+    }
+    const { telemetry, ...recipe } = result;
     signal.throwIfAborted();
     console.info("recipe_capture", {
       ...telemetry,

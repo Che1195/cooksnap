@@ -10,11 +10,15 @@ vi.mock("@/lib/recipe-capture-model", async () => {
   return { ...actual, interpretCapture: vi.fn() };
 });
 vi.mock("@/lib/cloudflare-render", () => ({ fetchRenderedHtml: vi.fn() }));
+import { getFunctionName, type FunctionReference } from "convex/server";
+import { api } from "@convex/_generated/api";
 import { auth } from "@clerk/nextjs/server";
 import { fetchMutation } from "convex/nextjs";
 import { pinnedRecipeFetch } from "@/lib/recipe-capture-fetch";
 import { interpretCapture, CaptureError } from "@/lib/recipe-capture-model";
+import { verifyServerProof } from "@/lib/server-proof";
 import { POST, isBlockedIP } from "./route";
+const SERVER_SECRET = "test-convex-server-secret-scrape";
 const createRequest = (body: unknown) =>
   new NextRequest("http://localhost/api/scrape", {
     method: "POST",
@@ -33,9 +37,13 @@ const html =
     recipeInstructions: ["Boil water."],
   }) +
   "</script>";
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 beforeEach(() => {
   vi.resetAllMocks();
+  vi.stubEnv("CONVEX_SERVER_SECRET", SERVER_SECRET);
   vi.mocked(auth).mockResolvedValue({
     userId: "alice",
     getToken: async () => "token",
@@ -204,14 +212,53 @@ describe("POST /api/scrape", () => {
     expect((await POST(createRequest(body))).status).toBe(409);
     expect(pinnedRecipeFetch).not.toHaveBeenCalled();
   });
-  it("does not analyze denied source pages", async () => {
+  it("does not analyze or reserve shared budget for denied source pages", async () => {
     vi.mocked(pinnedRecipeFetch).mockResolvedValue(
       new Response("denied", { status: 403 }),
     );
     expect((await POST(createRequest(body))).status).toBe(403);
     expect(interpretCapture).not.toHaveBeenCalled();
+    expect(fetchMutation).toHaveBeenCalledTimes(1);
+    expect(fetchMutation).toHaveBeenCalledWith(api.imports.admit, { importId: body.importId }, { token: "token" });
   });
-  it("does not silently return source data when AI fails", async () => {
+  it("reserves shared analysis budget with a signed server proof only after source validation", async () => {
+    const response = await POST(createRequest(body));
+    expect(response.status).toBe(200);
+    expect(fetchMutation).toHaveBeenCalledTimes(2);
+    expect(fetchMutation).toHaveBeenNthCalledWith(1, api.imports.admit, { importId: body.importId }, { token: "token" });
+    const [fnRef, args, opts] = vi.mocked(fetchMutation).mock.calls[1] as [FunctionReference<"mutation">, { importId: string; serverProof: string }, { token: string }];
+    expect(getFunctionName(fnRef)).toBe(getFunctionName(api.imports.reserveAnalysis));
+    expect(args.importId).toBe(body.importId);
+    expect(opts).toEqual({ token: "token" });
+    expect(await verifyServerProof("import:reserve", "alice", body.importId, args.serverProof, SERVER_SECRET)).toBe(true);
+    expect(vi.mocked(pinnedRecipeFetch).mock.invocationCallOrder[0]).toBeLessThan(
+      vi.mocked(fetchMutation).mock.invocationCallOrder[1],
+    );
+    expect(vi.mocked(fetchMutation).mock.invocationCallOrder[1]).toBeLessThan(
+      vi.mocked(interpretCapture).mock.invocationCallOrder[0],
+    );
+  });
+  it("releases the shared budget reservation when analysis fails before provider generation starts", async () => {
+    vi.mocked(interpretCapture).mockRejectedValue(
+      new CaptureError("This recipe is too large to analyze.", 422, undefined, true),
+    );
+    const response = await POST(createRequest(body));
+    expect(response.status).toBe(422);
+    expect(fetchMutation).toHaveBeenCalledTimes(3);
+    const [fnRef, args] = vi.mocked(fetchMutation).mock.calls[2] as [FunctionReference<"mutation">, { importId: string; serverProof: string }];
+    expect(getFunctionName(fnRef)).toBe(getFunctionName(api.imports.releaseAnalysis));
+    expect(args.importId).toBe(body.importId);
+    expect(await verifyServerProof("import:release", "alice", body.importId, args.serverProof, SERVER_SECRET)).toBe(true);
+  });
+  it("fails closed with 503 when CONVEX_SERVER_SECRET is missing", async () => {
+    vi.stubEnv("CONVEX_SERVER_SECRET", "");
+    const response = await POST(createRequest(body));
+    expect(response.status).toBe(503);
+    expect(fetchMutation).not.toHaveBeenCalled();
+    expect(pinnedRecipeFetch).not.toHaveBeenCalled();
+    expect(interpretCapture).not.toHaveBeenCalled();
+  });
+  it("does not silently return source data or release reservation when AI fails mid-generation", async () => {
     vi.mocked(interpretCapture).mockRejectedValue(
       new CaptureError("Analysis unavailable", 503, 60),
     );
@@ -219,5 +266,6 @@ describe("POST /api/scrape", () => {
     expect(response.status).toBe(503);
     expect(response.headers.get("Retry-After")).toBe("60");
     expect(await response.json()).not.toHaveProperty("ingredients");
+    expect(fetchMutation).toHaveBeenCalledTimes(2);
   });
 });

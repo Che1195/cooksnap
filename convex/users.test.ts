@@ -1,7 +1,18 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api } from "./_generated/api";
 import type { Id, TableNames } from "./_generated/dataModel";
 import { ALICE, BOB, makeTest } from "./test.setup";
+import { signServerProof } from "../src/lib/server-proof";
+
+const SERVER_SECRET = "test-convex-server-secret-users";
+
+beforeEach(() => {
+  vi.stubEnv("CONVEX_SERVER_SECRET", SERVER_SECRET);
+});
+
+afterEach(() => {
+  vi.unstubAllEnvs();
+});
 
 describe("users", () => {
   it("ensure creates the user and one Favorites group on first sign-in", async () => {
@@ -119,6 +130,7 @@ describe("users", () => {
       const dinner = { recipeId, isLeftover: false, position: 0 };
       const listItem = { userId, text: "rice", checked: false };
 
+      const pendingBlobId = await ctx.storage.store(new Blob(["pending"]));
       return {
         users: userId,
         recipes: recipeId,
@@ -137,7 +149,11 @@ describe("users", () => {
         importAttempts: await ctx.db.insert("importAttempts", {
           userId, idempotencyKey: "import-1", month: "2026-09", reservedMicros: 100,
         }),
-      } satisfies { [Table in Exclude<TableNames, "issueReports" | "importBudgets">]: Id<Table> };
+        pendingImageUploads: await ctx.db.insert("pendingImageUploads", {
+          userId,
+          storageId: pendingBlobId,
+        }),
+      } satisfies { [Table in Exclude<TableNames, "issueReports" | "importBudgets" | "accountDeletions">]: Id<Table> };
     });
 
     const aliceRows = await seedOwnedRows(aliceId);
@@ -187,5 +203,107 @@ describe("users", () => {
     expect(await t.run((ctx) => ctx.db.get(legacyReport))).toMatchObject({
       reporterEmail: ALICE.email,
     });
+  });
+
+  it("blocks reprovisioning and writes across sessions while account deletion is pending and completes idempotently", async () => {
+    const t = makeTest();
+    const session1 = t.withIdentity(ALICE);
+    const session2 = t.withIdentity(ALICE);
+    const bob = t.withIdentity(BOB);
+
+    await session1.mutation(api.users.ensure, {});
+    await bob.mutation(api.users.ensure, {});
+    await session1.mutation(api.recipes.create, {
+      title: "Soup",
+      image: null,
+      ingredients: ["water"],
+      instructions: ["boil"],
+      sourceUrl: "",
+      tags: [],
+    });
+
+    // Session 1 initiates deletion (Clerk deletion is still in flight / pending).
+    const firstDelete = await session1.mutation(api.users.deleteAccount, {});
+    expect(firstDelete).toEqual({ deleted: true, status: "pending" });
+
+    const pendingRecord = await t.run((ctx) =>
+      ctx.db
+        .query("accountDeletions")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", ALICE.subject))
+        .unique(),
+    );
+    expect(pendingRecord).toMatchObject({
+      clerkId: ALICE.subject,
+      status: "pending",
+      requestedAt: expect.any(Number),
+      dataPurgedAt: expect.any(Number),
+    });
+
+    // Session 2 cannot reprovision or perform ordinary writes while deletion is pending.
+    await expect(session2.mutation(api.users.ensure, {})).rejects.toThrow("Account deletion in progress");
+    await expect(
+      session2.mutation(api.recipes.create, {
+        title: "Ghost",
+        image: null,
+        ingredients: ["air"],
+        instructions: ["none"],
+        sourceUrl: "",
+        tags: [],
+      }),
+    ).rejects.toThrow("Account deletion in progress");
+    await expect(
+      session2.mutation(api.users.updateDisplayName, { displayName: "Ghost" }),
+    ).rejects.toThrow("Account deletion in progress");
+    await expect(
+      session2.mutation(api.shoppingItems.add, { text: "ghost milk" }),
+    ).rejects.toThrow("Account deletion in progress");
+    expect(await session2.query(api.users.current, {})).toBeNull();
+    expect(await session2.query(api.users.isIssueMember, {})).toBe(false);
+
+    // No Alice data was recreated; Bob remains completely unaffected.
+    const aliceUsers = await t.run((ctx) =>
+      ctx.db
+        .query("users")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", ALICE.subject))
+        .collect(),
+    );
+    expect(aliceUsers).toHaveLength(0);
+    expect((await bob.query(api.users.current, {}))?.email).toBe(BOB.email);
+
+    // Retrying deleteAccount after a simulated Clerk failure is idempotent.
+    expect(await session1.mutation(api.users.deleteAccount, {})).toEqual({
+      deleted: true,
+      status: "pending",
+    });
+
+    // Completing deletion requires a valid server proof.
+    await expect(
+      session1.mutation(api.users.completeAccountDeletion, { serverProof: "0".repeat(64) }),
+    ).rejects.toThrow("Unauthorized server deletion completion");
+
+    const proof = await signServerProof(
+      "account:complete-deletion",
+      ALICE.subject,
+      ALICE.subject,
+      SERVER_SECRET,
+    );
+    expect(
+      await session1.mutation(api.users.completeAccountDeletion, { serverProof: proof }),
+    ).toEqual({ completed: true });
+
+    const completedRecord = await t.run((ctx) =>
+      ctx.db
+        .query("accountDeletions")
+        .withIndex("by_clerkId", (q) => q.eq("clerkId", ALICE.subject))
+        .unique(),
+    );
+    expect(completedRecord).toMatchObject({
+      clerkId: ALICE.subject,
+      status: "completed",
+      completedAt: expect.any(Number),
+    });
+
+    // Even a lingering token from session 2 after completion cannot reprovision.
+    await expect(session2.mutation(api.users.ensure, {})).rejects.toThrow("Account deletion in progress");
   });
 });

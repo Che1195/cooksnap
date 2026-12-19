@@ -13,11 +13,21 @@ import { toast } from "sonner";
 import { useMutation } from "convex/react";
 import { api } from "@convex/_generated/api";
 import { useCurrentUser } from "@/lib/convex/use-user";
-import { useRecipeActions, useRecipes, type RecipeUpdates } from "@/lib/convex/use-recipes";
+import {
+  isPersistableImage,
+  useRecipeActions,
+  useRecipes,
+  waitForImagePersistence,
+  type RecipeUpdates,
+} from "@/lib/convex/use-recipes";
 import { FeedbackButton } from "@/components/feedback-button";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { useRecipeStore } from "@/stores/recipe-store";
-import { serializeRecipeExport, parseRecipeExport } from "@/lib/recipe-export";
+import {
+  formatImportSummary,
+  serializeRecipeExport,
+  parseRecipeExport,
+} from "@/lib/recipe-export";
 import type { Recipe } from "@/types";
 import { Avatar, AvatarImage, AvatarFallback } from "@/components/ui/avatar";
 import { Button } from "@/components/ui/button";
@@ -65,7 +75,7 @@ export default function ProfilePage() {
   }
   const liveRecipes = useRecipes();
   const recipes = liveRecipes ?? EMPTY_RECIPES;
-  const { addRecipe, updateRecipe, updateTags } = useRecipeActions();
+  const { addRecipe, updateRecipe, setRecipeImage, updateTags } = useRecipeActions();
   const updateDisplayName = useMutation(api.users.updateDisplayName);
 
   const [draftName, setDraftName] = useState<{ from: string; value: string }>({
@@ -75,6 +85,7 @@ export default function ProfilePage() {
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [importNotice, setImportNotice] = useState<string | null>(null);
   const importInputRef = useRef<HTMLInputElement>(null);
 
   // Export writes `recipes` to a file and import de-duplicates against it, so
@@ -137,6 +148,7 @@ export default function ProfilePage() {
     if (!file) return;
 
     setImporting(true);
+    setImportNotice(null);
     try {
       const imported = parseRecipeExport(await file.text());
       const existing = recipes;
@@ -149,6 +161,7 @@ export default function ProfilePage() {
 
       let added = 0;
       let skipped = 0;
+      const unrecoverableImages: string[] = [];
 
       for (const r of imported) {
         const isDuplicate =
@@ -175,6 +188,10 @@ export default function ProfilePage() {
           },
           r.sourceUrl,
         );
+        const imagePersistence =
+          r.image && isPersistableImage(r.image)
+            ? waitForImagePersistence(savedId)
+            : null;
 
         const extras: RecipeUpdates = {};
         if (r.rating != null) extras.rating = r.rating;
@@ -187,15 +204,25 @@ export default function ProfilePage() {
         if (r.tags.length > 0) {
           await updateTags(savedId, r.tags);
         }
+        if (r.image) {
+          const imageRecoverable = imagePersistence
+            ? (await imagePersistence) !== "failed"
+            : false;
+          if (!imageRecoverable) {
+            unrecoverableImages.push(r.title);
+            await setRecipeImage(savedId, null).catch(() => {});
+          }
+        }
         added++;
       }
 
-      toast.success(
-        `Imported ${added} recipe${added === 1 ? "" : "s"}` +
-          (skipped
-            ? `, skipped ${skipped} duplicate${skipped === 1 ? "" : "s"}`
-            : ""),
-      );
+      const summary = formatImportSummary({ added, skipped, unrecoverableImages });
+      if (unrecoverableImages.length > 0) {
+        setImportNotice(summary);
+        toast.warning(summary);
+      } else {
+        toast.success(summary);
+      }
     } catch (err) {
       console.error("Import failed:", err instanceof Error ? err.message : err);
       toast.error(err instanceof Error ? err.message : "Import failed");
@@ -400,6 +427,11 @@ export default function ProfilePage() {
           <CardTitle>Your data</CardTitle>
         </CardHeader>
         <CardContent className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            JSON exports include recipe data with image links rather than
+            bundled image files. Importing copies reachable images and reports
+            any links that could not be recovered.
+          </p>
           <Button
             variant="outline"
             className="w-full"
@@ -422,6 +454,11 @@ export default function ProfilePage() {
             )}
             {importing ? "Importing..." : "Import recipes"}
           </Button>
+          {importNotice && (
+            <p role="status" className="text-sm text-amber-700 dark:text-amber-400">
+              {importNotice}
+            </p>
+          )}
           <input
             ref={importInputRef}
             type="file"
